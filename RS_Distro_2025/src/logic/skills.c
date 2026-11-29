@@ -1,7 +1,9 @@
 #include "skills.h"
 #include "ai_config.h"
 #include "geometry.h"
+#include "wall_recover.h"
 #include <math.h>
+#include <stddef.h>
 
 double heading_err_rad(const World *w, Vec2 target) {
     double desired = angle_of(vec2_sub(target, w->self.pos));
@@ -422,54 +424,140 @@ int ball_with_us(const World *w) {
 
 SkillStatus skill_leave_wall(const World *w, Motion *out, int reset) {
     static double committed_sign = 1.0;
-    // Carry mode. The ball was with us when recovery started, so turn off the
-    // wall with it instead of backing away from it.
-    static int carry = 0, carry_miss = 0;
-    static Vec2 carry_dir = {1, 0};
-    static double carry_hdg = 0, carry_moved_t = 0;
-    static Vec2 carry_in = {1, 0};
+    static int mode = WR_LEGACY, carry = 0, carry_miss = 0, backup_fwd = 0, tried_flip = 0;
+    static double sign = 1.0, target = 0, last_hdg = 0, moved_t = 0, backup_t = 0;
+    static Vec2 last_pos = {0, 0};
+    double hdg = angle_of(w->self.heading);
+    double spin_room = bot_spin_radius() + ROTATE_CLEAR_CM;
+
     if (reset) {
         committed_sign = 1.0;
         turn_burst_reset();
         carry = ball_with_us(w);
         carry_miss = 0;
-        carry_hdg = angle_of(w->self.heading);
-        carry_moved_t = w->now;
-        footprint_wall_dist(w->self.pos, w->self.heading, w->field_min, w->field_max, &carry_in);
-        // Turn toward 45deg into the field, on whichever side along the wall
-        // their goal is. If it's straight ahead along the wall normal, use the
-        // field centre instead.
-        Vec2 along = {-carry_in.y, carry_in.x};
-        Vec2 centre = vec2_scale(vec2_add(w->field_min, w->field_max), 0.5);
-        double g = vec2_dot(along, vec2_sub(w->their_goal, w->self.pos));
-        if (fabs(g) < 5.0)
-            g = vec2_dot(along, vec2_sub(centre, w->self.pos));
-        carry_dir = vec2_normalize(vec2_add(carry_in, vec2_scale(along, g >= 0 ? 1.0 : -1.0)));
+        backup_fwd = 0;
+        tried_flip = 0;
+        last_hdg = hdg;
+        moved_t = w->now;
+        backup_t = w->now;
+        mode = plan_wall_recover(w, carry, &sign, &target);
     }
-    if (carry) {
-        double hdg = angle_of(w->self.heading);
-        if (fabs(angle_diff_rad(hdg, carry_hdg)) > deg_to_rad(WALL_CARRY_MOVED_DEG)) {
-            carry_hdg = hdg;
-            carry_moved_t = w->now;
+
+    if (mode == WR_PIVOT || mode == WR_TURN) {
+        // Camera lost us this frame, so the heading is stale. Pause the jam
+        // timer instead of reading that as not turning
+        if (!w->self.valid)
+            moved_t = w->now;
+        double moved_deg = rad_to_deg(fabs(angle_diff_rad(hdg, last_hdg)));
+        if (moved_deg > WALL_CARRY_MOVED_DEG) {
+            last_hdg = hdg;
+            moved_t = w->now;
         }
-        carry_miss = ball_with_us(w) ? 0 : carry_miss + 1;
-        if (carry_miss > BALL_WITH_US_HOLD_FRAMES || w->now - carry_moved_t > WALL_CARRY_STALL_S) {
-            // Lost the ball or the turn itself is jammed, fall back to reversing
-            carry = 0;
-            committed_sign = 1.0;
-            turn_burst_reset();
-        } else if (vec2_dot(w->self.heading, carry_in) >= WALL_CARRY_DONE_DOT) {
+        if (mode == WR_TURN && carry)
+            carry_miss = ball_with_us(w) ? 0 : carry_miss + 1;
+            
+        double left = turn_left_rad(target, hdg, sign);
+
+        if ( left < deg_to_rad(WALL_CARRY_AIM_TOL_DEG) || left > 2.0 * M_PI - deg_to_rad(2.0 * WALL_CARRY_AIM_TOL_DEG)) {
             out->v = 0;
             out->w = 0;
-            carry = 0;
             return SKILL_DONE;
+        }
+        
+        int jammed = w->now - moved_t > WALL_CARRY_STALL_S;
+        int lost = carry_miss > BALL_WITH_US_HOLD_FRAMES;
+
+        if (jammed && carry && !lost) {
+            // Jammed with the ball still in the prongs. Never back away from it.
+            // Try the same target the other way round once, unless that way
+            // sweeps the nose across our goal at our end
+            Vec2 to_own = vec2_sub(w->own_goal, w->self.pos);
+            int our_end = vec2_len(to_own) < vec2_dist(w->self.pos, w->their_goal);
+            int flip_ok = !our_end ||
+                          turn_left_rad(angle_of(to_own), hdg, -sign) >
+                          turn_left_rad(target, hdg, -sign);
+
+            if (mode == WR_TURN && !tried_flip && flip_ok) {
+                sign = -sign;
+                tried_flip = 1;
+                last_hdg = hdg;
+                moved_t = w->now;
+                jammed = 0; // new try, so keep turning below
+            } else {
+                // Still jammed, so hand the ball to attack and let it push out
+                out->v = 0;
+                out->w = 0;
+                return SKILL_DONE;
+            }
+        }
+
+        if (jammed || lost) {
+            // No ball to keep, or it got away. Back out.
+            mode = WR_BACKUP;
+            backup_t = w->now;
         } else {
-            double e = stabilize_turn_sign(angle_diff_rad(angle_of(carry_dir), hdg), &committed_sign);
-            out->v = WALL_CARRY_V_CMPS;
-            out->w = (e >= 0) ? WALL_CARRY_W_RADPS : -WALL_CARRY_W_RADPS;
+            // Same turn rate for every recovery turn. A pivot holds the wheel on
+            // the far side of the turn, so the other one runs backwards.
+            out->w = sign * WALL_CARRY_W_RADPS;
+            if (mode == WR_PIVOT)
+                out->v = -WALL_CARRY_W_RADPS * WHEEL_TRACK_CM / 2.0;
+            else
+                out->v = WALL_CARRY_V_CMPS;
             return SKILL_RUNNING;
         }
     }
+
+    if (mode == WR_BACKUP) {
+        // Back out away from every wall within spin room until we can spin in
+        // place, steering the tail along that escape direction.
+        Vec2 e = {0, 0};
+        if (w->self.pos.x - w->field_min.x < spin_room)
+            e.x += 1;
+        if (w->field_max.x - w->self.pos.x < spin_room)
+            e.x -= 1;
+        if (w->self.pos.y - w->field_min.y < spin_room)
+            e.y += 1;
+        if (w->field_max.y - w->self.pos.y < spin_room)
+            e.y -= 1;
+        if (vec2_len(e) < 1e-6 || w->now - backup_t > BACKOFF_TIMEOUT_S) {
+            out->v = 0;
+            out->w = 0;
+            return SKILL_DONE;
+        }
+        // Never reverse into the ball, same check as the legacy drive out
+        if (w->ball.valid && !backup_fwd) {
+            Vec2 tb = vec2_sub(w->ball.pos, w->self.pos);
+            backup_fwd = vec2_len(tb) < (BOT_REAR_CM + BALL_RADIUS_CM + 12.0) &&
+                         vec2_dot(w->self.heading, tb) < 0;
+            last_pos = w->self.pos;
+            moved_t = w->now;
+        }
+        if (backup_fwd) {
+            // Stuck going nose first, hand off before the general stall reverses into the ball
+            if (!w->self.valid || vec2_dist(w->self.pos, last_pos) > STALL_SPREAD_CM) {
+                last_pos = w->self.pos;
+                moved_t = w->now;
+            }
+            if (w->now - moved_t > WALL_CARRY_STALL_S) {
+                out->v = 0;
+                out->w = 0;
+                return SKILL_DONE;
+            }
+            double err_fwd = angle_diff_rad(angle_of(e), hdg);
+            out->v = WALL_RECOVER_V_CMPS * fmax(0.0, cos(err_fwd));
+            out->w = clampd(
+                HEADING_TURN_GAIN * err_fwd, -WALL_CARRY_W_RADPS, WALL_CARRY_W_RADPS
+            );
+            return SKILL_RUNNING;
+        }
+        double err = angle_diff_rad(angle_of(vec2_scale(e, -1.0)), hdg);
+        out->v = -WALL_RECOVER_V_CMPS * fmax(0.0, cos(err));
+        out->w = clampd(
+            HEADING_TURN_GAIN * err, -WALL_CARRY_W_RADPS, WALL_CARRY_W_RADPS
+        );
+        return SKILL_RUNNING;
+    }
+
     // Done once the whole body is off the wall, not once the tracked point is
     // far from it. n points away from whichever wall the closest corner is on.
     Vec2 n;
@@ -481,7 +569,6 @@ SkillStatus skill_leave_wall(const World *w, Motion *out, int reset) {
         turn_burst_reset();
         return SKILL_DONE;
     }
-    double hdg = angle_of(w->self.heading);
     // Error to face away from the wall (drive forward out) and error to face
     // into it (drive backward out). Reversing means the tail is in front, so a bot that is
     // already facing the wall leaves by backing up, and there is no turning needed.

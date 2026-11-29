@@ -8,6 +8,7 @@
 #include "geometry.h"
 #include "skills.h"
 #include "stall.h"
+#include "wall_recover.h"
 #include "world.h"
 #include <math.h>
 #include <stdio.h>
@@ -223,14 +224,12 @@ static const StateDef g_soccer_states[] = {
 // internally. Now that S_ATTACK is a plain skill_chase() call with no such
 // protection of its own, it needs these checks like every other state.
 static int soccer_check_preempt(int state, const World *w, double now) {
-    static StallDetector wall_stall;
     int wall_check = state != S_WALL_RECOVER &&
         !near_goal_mouth(w->self.pos, BOT_FRONT_CM + WALL_CONTACT_CM, w->field_min,
                          w->field_max, w->own_goal, w->their_goal, w->goal_width_cm);
     if (!wall_check) {
-        stall_reset(&wall_stall);
-    } else if (wall_stuck_update(&wall_stall, w, g_last_cmd_v)) {
-        stall_reset(&wall_stall);
+        wall_stuck_reset();
+    } else if (wall_stuck_update(w, g_last_cmd_v)) {
         return S_WALL_RECOVER;
     }
 

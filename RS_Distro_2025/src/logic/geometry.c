@@ -139,22 +139,47 @@ double dist_to_nearest_wall(Vec2 pos, Vec2 field_min, Vec2 field_max) {
     return m;
 }
 
+// The bot is a full width block plus a narrower prong box in front. These are
+// its outer corners in the bot's own frame (fwd along heading, lat sideways).
+// The prong box's back corners sit on the block's front edge, so they never
+// matter.
+static const double g_out_fwd[6] = {BOT_FRONT_CM, BOT_FRONT_CM,
+                                    BOT_BODY_FRONT_CM, BOT_BODY_FRONT_CM,
+                                    -BOT_REAR_CM, -BOT_REAR_CM};
+static const double g_out_lat[6] = {BOT_PRONG_HALF_WIDTH_CM, -BOT_PRONG_HALF_WIDTH_CM,
+                                    BOT_HALF_WIDTH_CM, -BOT_HALF_WIDTH_CM,
+                                    BOT_HALF_WIDTH_CM, -BOT_HALF_WIDTH_CM};
+
+double bot_spin_radius(void) {
+    double r = 0;
+    for (int i = 0; i < 6; i++)
+        r = fmax(r, hypot(g_out_fwd[i], g_out_lat[i]));
+    return r;
+}
+
+// Distance from a point to an axis aligned box, 0 if inside
+static double box_dist(double f, double l, double f0, double f1, double half_l) {
+    double df = fmax(fmax(f0 - f, 0.0), f - f1);
+    double dl = fmax(fabs(l) - half_l, 0.0);
+    return hypot(df, dl);
+}
+
+double footprint_point_dist(Vec2 pos, Vec2 heading, Vec2 p) {
+    Vec2 side = {-heading.y, heading.x};
+    Vec2 d = vec2_sub(p, pos);
+    double f = vec2_dot(d, heading), l = vec2_dot(d, side);
+    return fmin(box_dist(f, l, -BOT_REAR_CM, BOT_BODY_FRONT_CM, BOT_HALF_WIDTH_CM),
+                box_dist(f, l, BOT_BODY_FRONT_CM, BOT_FRONT_CM, BOT_PRONG_HALF_WIDTH_CM));
+}
+
 double footprint_wall_dist(Vec2 pos, Vec2 heading, Vec2 field_min, Vec2 field_max,
                            Vec2 *inward_out) {
-    // The bot is a full width block plus a narrower prong box in front.
-    // Against straight walls the closest point of that shape is always one of
-    // its outer corners, so checking these 6 is exact. The prong box's back
-    // corners sit on the block's front edge, so they never win.
+    // Against straight walls the closest point of the outline is always one
+    // of its outer corners, so checking these 6 is exact
     Vec2 side = {-heading.y, heading.x};
-    double fwd[6] = {BOT_FRONT_CM, BOT_FRONT_CM,
-                     BOT_BODY_FRONT_CM, BOT_BODY_FRONT_CM,
-                     -BOT_REAR_CM, -BOT_REAR_CM};
-    double lat[6] = {BOT_PRONG_HALF_WIDTH_CM, -BOT_PRONG_HALF_WIDTH_CM,
-                     BOT_HALF_WIDTH_CM, -BOT_HALF_WIDTH_CM,
-                     BOT_HALF_WIDTH_CM, -BOT_HALF_WIDTH_CM};
     double best = 1e9;
     for (int i = 0; i < 6; i++) {
-        Vec2 c = vec2_add(pos, vec2_add(vec2_scale(heading, fwd[i]), vec2_scale(side, lat[i])));
+        Vec2 c = vec2_add(pos, vec2_add(vec2_scale(heading, g_out_fwd[i]), vec2_scale(side, g_out_lat[i])));
         double d = dist_to_nearest_wall(c, field_min, field_max);
         if (d < best) {
             best = d;

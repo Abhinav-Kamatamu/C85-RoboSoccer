@@ -1,5 +1,5 @@
 /***************************************************
- CSC C85 RoboSoccer stall detector
+ CSC C85 RoboSoccer general stall detector
 ***************************************************/
 
 #ifndef LOGIC_STALL_H
@@ -76,29 +76,6 @@ static int stall_update_window(StallDetector *s, double now, Vec2 pos, int valid
 
 static int stall_update(StallDetector *s, double now, Vec2 pos, int valid, double cmd_v) {
     return stall_update_window(s, now, pos, valid, cmd_v, UNSTICK_STALL_S);
-}
-
-// Stuck on a wall = a corner of the body is touching a wall, we are driving
-// into that wall, and we have not moved for WALL_STALL_S. The window only
-// fills while all of that holds, so it is also the timer. Touching or
-// sliding along a wall is fine.
-static int wall_stuck_update(StallDetector *s, const World *w, double cmd_v) {
-    if (!w->self.valid) {
-        stall_reset(s);
-        return 0;
-    }
-    Vec2 in;
-    double d = footprint_wall_dist(w->self.pos, w->self.heading,
-                                   w->field_min, w->field_max, &in);
-    // Driving forward pushes with the nose, reversing pushes with the tail
-    double out_dot = -vec2_dot(w->self.heading, in);
-    if (cmd_v < 0)
-        out_dot = -out_dot;
-    if (d > WALL_CONTACT_CM || out_dot < WALL_OUTWARD_DOT) {
-        stall_reset(s);
-        return 0;
-    }
-    return stall_update_window(s, w->now, w->self.pos, 1, cmd_v, WALL_STALL_S);
 }
 
 #endif

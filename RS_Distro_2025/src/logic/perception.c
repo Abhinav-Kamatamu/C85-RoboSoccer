@@ -47,7 +47,9 @@ void fill_agent(
         a->vel.x = (vx_px / PX_PER_CM_X) / dt;
         a->vel.y = (vy_px / PX_PER_CM_Y) / dt;
         if (last_good_heading) {
-            Vec2 raw = {dx, dy};
+            // dx,dy is the jersey direction in pixels. Scale it like positions so
+            // heading and the direction to the ball live in the same cm space.
+            Vec2 raw = vec2_normalize((Vec2){dx / PX_PER_CM_X, dy / PX_PER_CM_Y});
             // heading_vel_scale => +1 trust vel as-is, -1 we are reversing (vel
             // should be OPPOSITE heading), 0 don't trust vel at all.
             Vec2 vel_for_heading = vec2_scale(a->vel, heading_vel_scale);

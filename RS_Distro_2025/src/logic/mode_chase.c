@@ -8,6 +8,7 @@
 #include "geometry.h"
 #include "skills.h"
 #include "stall.h"
+#include "wall_recover.h"
 #include "world.h"
 #include <math.h>
 #include <stdio.h>
@@ -143,11 +144,9 @@ int chase_check_preempt(int state, const World *w, double now) {
                         !near_wall(w->self.pos, w->field_min, w->field_max,
                                    HARD_WALL_MARGIN_CM);
     }
-    static StallDetector wall_stall;
     if (state == C_WALL_RECOVER || engaging_ball) {
-        stall_reset(&wall_stall);
-    } else if (wall_stuck_update(&wall_stall, w, g_last_cmd_v)) {
-        stall_reset(&wall_stall);
+        wall_stuck_reset();
+    } else if (wall_stuck_update(w, g_last_cmd_v)) {
         return C_WALL_RECOVER;
     }
 

@@ -71,6 +71,14 @@ double dist_to_nearest_wall(Vec2 pos, Vec2 field_min, Vec2 field_max);
 double footprint_wall_dist(Vec2 pos, Vec2 heading, Vec2 field_min, Vec2 field_max,
                            Vec2 *inward_out);
 
+// Distance from the tracked point to the bot's furthest corner, i.e. the
+// radius it sweeps when it spins in place.
+double bot_spin_radius(void);
+
+// Distance from point p to the bot's body (block plus prong box) at pos,
+// heading. 0 if p is inside it.
+double footprint_point_dist(Vec2 pos, Vec2 heading, Vec2 p);
+
 // When the ball is near a wall, `plan_waypoint` can't put a staging point
 // behind it on the goal line without landing outside the field. Instead, stage
 // on the WALL side of the ball (clamped to the field bounds) and push it

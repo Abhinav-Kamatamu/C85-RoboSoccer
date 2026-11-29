@@ -8,6 +8,7 @@
 #include "geometry.h"
 #include "skills.h"
 #include "stall.h"
+#include "wall_recover.h"
 #include "world.h"
 #include <stdio.h>
 
@@ -420,14 +421,12 @@ int penalty_check_preempt(int state, const World *w, double now) {
     // Both goals sit ON the end walls, so driving in to score (P_STRIKE
     // isn't excluded the way P_FOLLOW_THROUGH is) pushes into a wall by
     // design. Skip the trigger at the goal mouth specifically.
-    static StallDetector wall_stall;
     int wall_check = state != P_WALL_RECOVER && state != P_FOLLOW_THROUGH &&
         !near_goal_mouth(w->self.pos, BOT_FRONT_CM + WALL_CONTACT_CM, w->field_min,
                          w->field_max, w->own_goal, w->their_goal, w->goal_width_cm);
     if (!wall_check) {
-        stall_reset(&wall_stall);
-    } else if (wall_stuck_update(&wall_stall, w, g_last_cmd_v)) {
-        stall_reset(&wall_stall);
+        wall_stuck_reset();
+    } else if (wall_stuck_update(w, g_last_cmd_v)) {
         return P_WALL_RECOVER;
     }
 

@@ -49,23 +49,42 @@
 #define BOT_HALF_WIDTH_CM     14.25  // half the body width
 #define BOT_PRONG_HALF_WIDTH_CM 6.25 // half the prong box width
 
+// Enemy size. We shall pick a preset that fits it.
+// Change OPP_SIZE_PRESET to switch, or pass -DOPP_SIZE_PRESET=1 when compiling.
+//   0 = 20 x 20 box (default)
+//   1 = our size without the basket (17.3 long x 28.5 wide)
+//   2 = SADRA (20 long x 35 wide)
+#ifndef OPP_SIZE_PRESET
+#define OPP_SIZE_PRESET       0
+#endif
+
+#if OPP_SIZE_PRESET == 0
+#define OPP_LENGTH_CM         20.0
+#define OPP_WIDTH_CM          20.0
+#elif OPP_SIZE_PRESET == 1
+#define OPP_LENGTH_CM         (BOT_BODY_FRONT_CM + BOT_REAR_CM)
+#define OPP_WIDTH_CM          (BOT_HALF_WIDTH_CM * 2.0)
+#elif OPP_SIZE_PRESET == 2
+#define OPP_LENGTH_CM         25.0
+#define OPP_WIDTH_CM          35.0 
+#else
+#error "OPP_SIZE_PRESET must be 0, 1 or 2"
+#endif
+
+// We don't really know which way the opponent faces, so treat it as the circle that
+// covers its box at any angle: half the diagonal. Note that we need <math.h> where used.
+#define OPP_RADIUS_CM         (0.5 * sqrt(OPP_LENGTH_CM * OPP_LENGTH_CM + OPP_WIDTH_CM * OPP_WIDTH_CM))
+
 // **** perception; pixel -> cm (bench test 1, NOT uniform in x/y) ****
 #define PX_PER_CM_X           7.5
 #define PX_PER_CM_Y           6.3
 
 // **** field dimensions ****
-// Today's (different, non-home) field, measured in jerseys (no ruler on
-// hand): 9.3 long x 6 short, jersey front-to-back = 17.3cm (already
-// bench-measured, see BOT_FRONT_CM's comment below) -> 160.9 x 103.8.
-// Rough (jersey-count, not ruler) but real: the old 170x115 was producing
-// a heavily lopsided false wall-recovery rate (bottom wall firing on 84%
-// of all WALL_RECOVER frames in one real run, top wall 0%), which a
-// uniformly-wrong guess wouldn't do - that asymmetry is what a boundary
-// that's actually too big in the direction that never triggered looks
-// like. Re-measure properly (not by jersey count) if time allows; this
-// replaces a worse number, not a final one.
-#define DEFAULT_FIELD_W_CM    160.9
-#define DEFAULT_FIELD_H_CM    103.8
+// Competition field from the project handout, 170 x 115 cm. Must agree with
+// PX_PER_CM_X/Y above (1280 / 7.5 = 170.7, 720 / 6.3 = 114.3) or the walls
+// land inside the clicked corners on the right and bottom.
+#define DEFAULT_FIELD_W_CM    170.0
+#define DEFAULT_FIELD_H_CM    115.0
 #define DEFAULT_GOAL_WIDTH_CM 40.0
 #define DEFAULT_WALL_MARGIN_CM 20.0
 // Radius of the ball
@@ -241,15 +260,19 @@
 // can hide the ball from the camera.
 #define BALL_WITH_US_SLACK_CM    2.0
 #define BALL_WITH_US_HOLD_FRAMES 6
-// Stuck on a wall with the ball: turn off the wall with it instead of backing
-// away. A little forward speed keeps the ball pressed in and keeps
-// drive_shape_power() from spin pulsing at MIN_SPIN_POWER. It stays under
-// STALL_CMD_V_CMPS so the turn can't trip the general stall detector.
+// Every wall recovery turn runs at WALL_CARRY_W_RADPS, with or without the
+// ball, so we do not accidentally lose ball
+// On a straight wall it is a one wheel pivot. 
+// In a corner or along an end wall it turns in place with a little forward creep, 
+// which keeps the ball pressed in and turn can't trip the general stall detector.
 #define WALL_CARRY_V_CMPS     6.0
-#define WALL_CARRY_W_RADPS    3.0
-#define WALL_CARRY_DONE_DOT   0.5   // done once dot(heading, inward normal) reaches this (~30deg into the field)
-#define WALL_CARRY_STALL_S    0.5   // heading moved less than WALL_CARRY_MOVED_DEG for this long => give up and reverse
+#define WALL_CARRY_W_RADPS    2.0
+#define WALL_CARRY_AIM_TOL_DEG 10.0 // a recovery turn is done within this of its target heading
+#define WALL_CARRY_STALL_S    0.5   // heading moved less than WALL_CARRY_MOVED_DEG for this long => give up and back up
 #define WALL_CARRY_MOVED_DEG  5.0
+// Allowance gap kept between the swept body and anything else (eg. walls, opponent) 
+// when checking a pivot has room. MAY HAVE TO BE TUNED
+#define ROTATE_CLEAR_CM       5.0
 
 // **** soccer mode (intercept/clear/mark) ****** no bench data
 // behind any of these yet, legit js guesses to be tuned once wired up ****
