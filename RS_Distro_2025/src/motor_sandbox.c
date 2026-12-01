@@ -5,7 +5,7 @@
  Build (from src/):
    gcc -O2 -g motor_sandbox.c API/btcomm.c -lbluetooth -lm -o motor_sandbox
  Run:
-   ./motor_sandbox AA:BB:CC:DD:EE:FF
+   ./motor_sandbox
 
  Keys (no Enter needed):
    p  power mode      (asks for power, open-loop, runs until another key)
@@ -63,6 +63,26 @@ static int ev3_send(unsigned char *cmd, int len, unsigned char *reply)
     if (read(*socket_id, reply, 1023) <= 0) return -1;
     message_id_counter++;
     return (reply[4] == 0x02) ? 0 : -1;
+}
+
+// Open-loop POWER on any set of ports. Replacement for BT_motor_port_start(), whose
+// command header is 0x80 ("no reply") yet it then read()s for a reply, so it blocks.
+int BT_motor_port_power(char port_ids, char power)
+{
+    unsigned char reply[1024];
+    unsigned char cmd[15] = {
+        0x0D, 0x00,  0x00, 0x00,  0x00,  0x00, 0x00,
+        opOUTPUT_POWER, 0x00, 0x00, 0x81, 0x00,
+        opOUTPUT_START, 0x00, 0x00
+    };
+    if (power > 100 || power < -100 || port_ids <= 0 || port_ids > 0x0F) {
+        fprintf(stderr, "BT_motor_port_power: bad arguments\n");
+        return -1;
+    }
+    cmd[9]  = port_ids;
+    cmd[11] = (unsigned char)power;
+    cmd[14] = port_ids;
+    return ev3_send(cmd, 15, reply);
 }
 
 // Regulated SPEED on any set of ports (opOUTPUT_SPEED + opOUTPUT_START).
@@ -315,13 +335,13 @@ int main(int argc, char **argv)
             if (ask_int(k == 'p' ? "power" : "speed", -100, 100, &v) == 0) {
                 level = v;
                 mode = (k == 'p') ? M_POWER : M_SPEED;
-                if (mode == M_POWER) BT_motor_port_start(EXT_MOTOR, (char)level);
+                if (mode == M_POWER) BT_motor_port_power(EXT_MOTOR, (char)level);
                 else                 BT_motor_port_speed(EXT_MOTOR, (char)level);
             }
         }
         else if ((k == '+' || k == '-' || k == '=') && mode != M_IDLE) {
             level = clampi(level + (k == '-' ? -5 : 5), -100, 100);
-            if (mode == M_POWER) BT_motor_port_start(EXT_MOTOR, (char)level);
+            if (mode == M_POWER) BT_motor_port_power(EXT_MOTOR, (char)level);
             else                 BT_motor_port_speed(EXT_MOTOR, (char)level);
         }
         else if (k == 'a' || k == 'r') {
