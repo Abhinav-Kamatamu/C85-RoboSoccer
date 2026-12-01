@@ -11,3 +11,4 @@ RS_Distro_2025/src/Makefile
 RS_Distro_2025/autom4te.cache/
 RS_Distro_2025/src/**/.deps/
 RS_Distro_2025/src/**/.dirstamp
+RS_Distro_2025/src/**/motor_standbox
