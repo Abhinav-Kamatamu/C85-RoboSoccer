@@ -47,6 +47,17 @@
 #include "svdDynamic.h"
 #include "../roboAI.h"
 #include <time.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include "camConfig.h"
+extern void drive_get_bt_stats(unsigned *calls, unsigned *overwritten, double *avg_ms, double *max_ms);
+#ifdef _OPENMP
+#include <omp.h>
+  #define OPENMP_THREADS omp_get_max_threads()
+#else
+  #define OPENMP_THREADS   1
+#endif
 
 //#define __DEBUG
 #define MIN_BLOB_SIZE 500         // Minimum blob size allowed by blobDetect2()
@@ -81,6 +92,13 @@ int colourIdx;                        // Index for blob colour calibration
 double bgThresh=2500;			      // Background subtract threshold
 double colThresh=.5;			      // Saturation threshold
 double colAngThresh=.975;		      // Colour angle threshold
+
+// Which colour-calibration file to load/save ('g'/'c'). Lets us keep
+// several named calibrations (colours_labroom.dat, colours_home.dat, ...)
+// for different lighting instead of recalibrating every session. Pass
+// the filename as roboSoccer's optional 5th argument; defaults to
+// colours.dat if not given.
+char coloursFile[256]="colours.dat";
 struct blob *blobs=NULL;		      // Blob list for the current frame * DO NOT USE THIS LIST *
 double *H = NULL;			          // Homography matrix for field rectification
 double *Hinv = NULL;                  // Inverse Homography matrix
@@ -99,14 +117,62 @@ double ref_Y[2];                                // Y reference coorditanes from 
 int got_Y=0;				                    // Got Y adjustment
 // ** END OF GLOBAL DATA DECLARATIONS ** //
 
+// ---- logItems-driven periodic snapshots (not part of the starter code) ----
+// bit0 = world.log (actually handled separately by ENABLE_FRAME_LOG in
+// logic/ai_config.h - unrelated existing mechanism, left alone here).
+// bit1 = annotated/processed frames - not implemented yet.
+// bit2 = raw camera frames, periodically, for later opponent-dimension
+// scouting from the footage (position logs only have blob centroids, not
+// what the opponent actually looks like).
+#define LOGITEMS_WORLD     0x1
+#define LOGITEMS_ANNOTATED 0x2
+#define LOGITEMS_CAMERA    0x4
+// One snapshot every this many seconds, not every frame. Back to 1s: now
+// that this saves the camera's own real (small) JPEG bytes instead of an
+// uncompressed PPM, storage isn't the constraint it was - 1s gives enough
+// samples to trace the opponent's movement by eye, not just its size.
+#define CAMERA_SNAPSHOT_PERIOD_S 1.0
+static int g_log_items = 0;
+static char g_log_dir[256] = "";
+
+// ---- calibration crosshair speed-up (not part of the starter code) ----
+// Tab, held, makes WASD corner-calibration jumps CALIB_TAB_STEP px
+// instead of 1 (plain) or 5 (Shift) - calibrating all 4 corners inside a
+// demo's 2-minute setup window needs bigger jumps than Shift alone.
+// GLUT's normal keyboard callback has no concept of "held" for a key
+// that isn't Shift/Ctrl/Alt, so this is tracked explicitly via
+// glutKeyboardUpFunc (kbUpHandler), not glutGetModifiers().
+#define CALIB_TAB_STEP 25
+static int g_tab_held = 0;
+void kbUpHandler(unsigned char key, int x, int y) {
+    (void)x; (void)y;
+    if (key == '\t') g_tab_held = 0;
+}
+
+// Minimal recursive mkdir -- creates each path segment that doesn't
+// already exist. EEXIST on a segment that's already there is fine.
+static void mkdir_p(const char *path) {
+    char tmp[256];
+    strncpy(tmp, path, sizeof(tmp) - 1);
+    tmp[sizeof(tmp) - 1] = 0;
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = 0;
+            mkdir(tmp, 0755);
+            *p = '/';
+        }
+    }
+    mkdir(tmp, 0755);
+}
+
 /*********************************************************************
 Image processing setup and frame processing loop
 **********************************************************************/
-int imageCaptureStartup(char *devName, int rx, int ry, int own_col, int AI_mode)
+int imageCaptureStartup(char *devName, int rx, int ry, int own_col, int AI_mode, const char *coloursCalFile, int logItems)
 {
  ///////////////////////////////////////////////////////////////////////////////////
  //
- // This is the entry point for the image processing code. It is called by 
+ // This is the entry point for the image processing code. It is called by
  // roboSoccer.c
  //
  // Input args:
@@ -114,6 +180,13 @@ int imageCaptureStartup(char *devName, int rx, int ry, int own_col, int AI_mode)
  //	- rx, ry: Requested image resolution, typically 720, 1280
  //	- own_col: Color of the bot controlled by this program (passed on from command line)
  //	- AI_mode: Penalties, Follow the Ball, or Robo-Soccer (passed on from command line)
+ //	- coloursCalFile: NULL for colours.dat, or a specific calibration file to use instead
+ // - logItems: 0 if you don't want any logging. last bit set if you want .log file, 2nd last
+ //             bit set if you want to record frames from the display that shows during the game
+ //             (red, blue, ball, bounding box), third last bit set if you want to record frames
+ //             from the actual camera. All files stored in
+ //             .local/logs/<timestamp>/{world.log, processed/<timestamp>.jpg camera/<timestamp>.jpg }
+ //             TODO: Make this NOT REDUCE 30fps and (hopefully) not use gigabytes of storage!
  //
  // This function performs the following tasks:
  //  - Initializes the webcam and opens the video input device
@@ -128,8 +201,28 @@ int imageCaptureStartup(char *devName, int rx, int ry, int own_col, int AI_mode)
  //
  ///////////////////////////////////////////////////////////////////////////////////
  toggleProc=0;
+ g_log_items = logItems;
+ if (g_log_items & LOGITEMS_CAMERA) {
+     time_t t = time(NULL);
+     struct tm tm_now;
+     localtime_r(&t, &tm_now);
+     char stamp[64];
+     strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &tm_now);
+     snprintf(g_log_dir, sizeof(g_log_dir), ".local/logs/%s", stamp);
+     char camera_dir[300];
+     snprintf(camera_dir, sizeof(camera_dir), "%s/camera", g_log_dir);
+     mkdir_p(camera_dir);
+     fprintf(stderr, "[imageCapture] saving a camera snapshot every %.0fs to %s/\n",
+             CAMERA_SNAPSHOT_PERIOD_S, camera_dir);
+ }
  AIMode=AI_mode;
  botCol=own_col;
+ if (coloursCalFile!=NULL && coloursCalFile[0]!=0)
+ {
+  strncpy(coloursFile,coloursCalFile,sizeof(coloursFile)-1);
+  coloursFile[sizeof(coloursFile)-1]=0;
+ }
+ fprintf(stderr,"Using colour calibration file: %s\n",coloursFile);
 
  fprintf(stderr,"Camera initialization!\n");
  // Initialize the webcam
@@ -178,6 +271,33 @@ int imageCaptureStartup(char *devName, int rx, int ry, int own_col, int AI_mode)
  return 0;
 }
 
+// per-stage timing for the 'f' readout (printed with the frame budget)
+enum StagesEnum {
+  ST_BGSUB,
+  ST_UNWARP,
+  ST_BLOBS,
+  ST_AI,
+  ST_RENDER,
+  ST_DISPLAY,
+  ST_N // Number of states as last element in the enum
+};
+
+// Global time accumulator per stage
+static double g_stage_ms[ST_N];
+// Global debug variable, count for number of blobs
+static int g_dbg_nblobs = 0;
+// Global store of start time of a stage
+static double g_stage_t0;
+
+double stage_now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+}
+
+#define STAGE_BEGIN() (g_stage_t0 = stage_now_ms())
+#define STAGE_END(k) (g_stage_ms[k] += stage_now_ms() - g_stage_t0)
+
 void FrameGrabLoop(void)
 {
  ///////////////////////////////////////////////////////////////////
@@ -220,36 +340,111 @@ void FrameGrabLoop(void)
   ox=420;
   oy=1;
 
+  // Periodic raw-camera snapshot (LOGITEMS_CAMERA). Tracks an explicit
+  // next-snapshot time instead of a frame-count modulo, same reason as
+  // the sim_visual_demo.c debug-print fix earlier this project: a frame
+  // count only lines up with wall-clock seconds if the frame rate is
+  // exactly what you assumed.
+  if (g_log_items & LOGITEMS_CAMERA) {
+      static double next_snap_s = 0;
+      double now_s = stage_now_ms() / 1000.0;
+      if (now_s >= next_snap_s) {
+          next_snap_s = now_s + CAMERA_SNAPSHOT_PERIOD_S;
+          char fname[320];
+          // The camera already delivers real JPEG frames when negotiated
+          // as MJPEG (webcam->tmpbuffer holds that frame's compressed
+          // bytes, copied in by uvcGrab() right before it calls
+          // jpeg_decode() - this codebase only ever decodes JPEG, it has
+          // no encoder, so those bytes are the actual camera JPEG, not a
+          // re-encode). Save those directly instead of the decoded,
+          // uncompressed frame_buffer - a real .jpg as expected, and far
+          // smaller than a PPM of the same frame.
+          if (webcam->formatIn == V4L2_PIX_FMT_MJPEG && webcam->tmpbuffer && webcam->buf.bytesused > 0) {
+              snprintf(fname, sizeof(fname), "%s/camera/%ld.jpg", g_log_dir, (long)time(NULL));
+              FILE *jf = fopen(fname, "wb");
+              if (jf) {
+                  fwrite(webcam->tmpbuffer, webcam->buf.bytesused, 1, jf);
+                  fclose(jf);
+              }
+          } else {
+              // YUYV (or anything else): no compressed bytes exist to save
+              // directly, fall back to the decoded frame as a PPM.
+              struct image *snap = imageFromBuffer(frame_buffer, sx, sy, 3);
+              if (snap) {
+                  snprintf(fname, sizeof(fname), "%s/camera/%ld.ppm", g_log_dir, (long)time(NULL));
+                  writePPM(fname, snap);
+                  deleteImage(snap);
+              }
+          }
+      }
+  }
+
   if (toggleProc==4)        // Colour calibration step
   {
    toggleProc=1;
-   R=(double)(*(frame_buffer+(((int)mcx+((int)(mcy)*sx))*3)+0));
-   G=(double)(*(frame_buffer+(((int)mcx+((int)(mcy)*sx))*3)+1));
-   B=(double)(*(frame_buffer+(((int)mcx+((int)(mcy)*sx))*3)+2));
-    
-   rgb2hsv(R/255.0,G/255.0,B/255.0,&Hu,&Sa,&Va);
-   Mhues[colourIdx]=Hu;
-     
-   // Obtain reference RGB value - a pure colour with the given HUE, S=1, V=1;
-   hsv2rgb(Hu,1.0,1.0,&R,&G,&B);     // Disable to keep original RGB
-   Mrgb[colourIdx][0]=R;
-   Mrgb[colourIdx][1]=G;
-   Mrgb[colourIdx][2]=B;
-
-   colourIdx++;
-   fprintf(stderr,"Recording colour value #%d at %f,%f has RGB=%f,%f,%f, hue=%f\n",colourIdx,mcx,mcy,R,G,B,Hu);
-   if (colourIdx==4) 
+   // Average a small patch around the crosshair instead of just believing a
+   // singular pixel.
+   // Clipped pixels (any channel saturated near 255) are skipped entirely
+   // rather than averaged in. A highlight has legitimately ZERO useful
+   // colour information left in it. Averaging clipped pixels together with
+   // good ones would drag the result toward white. A bigger sample
+   // window wouldn't fix that either. We must discard of these failures
+   double Rsum=0, Gsum=0, Bsum=0;
+   int nsamp=0;
+  for (int dy = -CAL_SAMPLE_RADIUS; dy <= CAL_SAMPLE_RADIUS; dy++) {
+    for (int dx = -CAL_SAMPLE_RADIUS; dx <= CAL_SAMPLE_RADIUS; dx++) {
+      int px= (int) mcx + dx;
+      int py= (int) mcy + dy;
+      if ( px<0 || px>=sx || py<0 || py>=sy)
+        continue;
+      unsigned char *p = frame_buffer+((px+py*sx)*3);
+      if (p[0] >= CAL_CLIP_THRESH || p[1] >= CAL_CLIP_THRESH || p[2] >= CAL_CLIP_THRESH)
+        continue;
+      Rsum += p[0]; Gsum += p[1]; Bsum += p[2];
+      nsamp++;
+    }
+  }
+   if (nsamp==0)
    {
-     f=fopen("colours.dat","w");
-     fwrite(&Mhues[0],4*sizeof(double),1,f);
-     fwrite(&Mrgb[0][0],4*3*sizeof(double),1,f);
-     fwrite(&bgThresh,sizeof(double),1,f);
-     fwrite(&colAngThresh,sizeof(double),1,f);
-     fwrite(&colThresh,sizeof(double),1,f);
-     fclose(f);
-     fprintf(stderr,"Saved colour calibration data.\n");
-     toggleProc=0;	// Done!
-     gotCol=1;
+    // Every pixel in the patch was clipped. The crosshair is sitting
+    // right in the middle of a highlight, and there's no real
+    // colour information left to gather
+    // Don't commit anything for this attempt. colourIdx does
+    // NOT advance, so the same slot (same object) is still waiting.
+    // Just move the crosshair off the hotspot and press space again.
+    fprintf(stderr,"[imageCapture] colour sample #%d: entire patch was clipped/saturated. "
+                    "Aim away from any shiny highlight and press space again.\n", colourIdx);
+   }
+   else
+   {
+    R = Rsum/nsamp;
+    G = Gsum/nsamp;
+    B = Bsum/nsamp;
+
+    rgb2hsv(R/255.0,G/255.0,B/255.0,&Hu,&Sa,&Va);
+    Mhues[colourIdx]=Hu;
+
+    // Obtain reference RGB value, a pure colour with the given HUE, S=1, V=1;
+    hsv2rgb(Hu,1.0,1.0,&R,&G,&B);     // Disable to keep original RGB
+    Mrgb[colourIdx][0]=R;
+    Mrgb[colourIdx][1]=G;
+    Mrgb[colourIdx][2]=B;
+
+    colourIdx++;
+    fprintf(stderr,"Recording colour value #%d at %f,%f has RGB=%f,%f,%f, hue=%f\n",colourIdx,mcx,mcy,R,G,B,Hu);
+    if (colourIdx==4)
+    {
+      f=fopen(coloursFile,"w");
+      fwrite(&Mhues[0],4*sizeof(double),1,f);
+      fwrite(&Mrgb[0][0],4*3*sizeof(double),1,f);
+      fwrite(&bgThresh,sizeof(double),1,f);
+      fwrite(&colAngThresh,sizeof(double),1,f);
+      fwrite(&colThresh,sizeof(double),1,f);
+      fclose(f);
+      fprintf(stderr,"Saved colour calibration data.\n");
+      toggleProc=0;	// Done!
+      gotCol=1;
+    }
    }
   }
   
@@ -371,7 +566,9 @@ void FrameGrabLoop(void)
     deleteImage(t3);
 #endif      
 
+    STAGE_BEGIN();
     bgSubtract3();
+    STAGE_END(ST_BGSUB);
     
 // HERE: We may want to do a bit of filtering and denoising - 
 
@@ -381,7 +578,9 @@ void FrameGrabLoop(void)
     deleteImage(t3);
 #endif      
     
+   STAGE_BEGIN();
    fieldUnwarp2();
+   STAGE_END(ST_UNWARP);
 
 #ifdef __DEBUG
    t2=imageFromBuffer(fieldIm,sx,sy,3);
@@ -398,7 +597,9 @@ void FrameGrabLoop(void)
 //   deleteImage(t2);
 /////////  END TESTING CODE  ////////
 
+   STAGE_BEGIN();
    labIm=blobDetect2(&blobs,&nblobs);
+   STAGE_END(ST_BLOBS);
 //   labIm=NULL;            // To test without blob detection
 //   blobs=NULL;
       
@@ -412,8 +613,11 @@ void FrameGrabLoop(void)
    //  the blob ids are also set.   
    if (blobs)
    {
+    STAGE_BEGIN();
     if (doAI==1) skynet.runAI(&skynet,blobs,NULL);
     else if (doAI==2) skynet.calibrate(&skynet,blobs);
+    STAGE_END(ST_AI);
+    STAGE_BEGIN();
     blobIm=renderBlobs(labIm,blobs);
     // Render anything in the display list
     dp=skynet.DPhead;
@@ -431,9 +635,12 @@ void FrameGrabLoop(void)
       }
       dp=dp->next;
     }
+    STAGE_END(ST_RENDER);
    }
    deleteImage(labIm);
   }
+  g_dbg_nblobs = nblobs;
+  STAGE_BEGIN();
   
   ////////////////////////////////////////////////////////////////////
   // Render whatever we are going to display onto the texture image
@@ -539,6 +746,7 @@ void FrameGrabLoop(void)
   // Swap buffers to enable smooth animation
   glutSwapBuffers();
 
+  STAGE_END(ST_DISPLAY);
   // Clean Up - Do all the image processing, AI, and planning before this code
   frame++;
 
@@ -1152,6 +1360,82 @@ struct image *blobDetect2(struct blob **blob_list, int *nblobs)
         }
        }
       }
+      // Added support for diagonal neighbours. Without these, a single-pixel diagonal gap 
+      // splits what is physically one blob into two separate labels, since 4-way
+      // connectivity never passes through a diagonal gap. This **could** protect us if
+      // we're at a weird angle and the jersey almost splits into two but hangs by a thread.
+      if (x>0&&y>0) {
+        R=*(tmpIm->layers[0]+x-1+((y-1)*sx));
+        G=*(tmpIm->layers[1]+x-1+((y-1)*sx));
+        B=*(tmpIm->layers[2]+x-1+((y-1)*sx));
+        if (R+G+B>0) {
+          rgb2hsv(R/255.0,G/255.0,B/255.0,&tH,&tS,&tV);
+          tHx=cos(tH);
+          tHy=sin(tH);
+          if (fabs((tHx*Hx)+(tHy*Hy))>colAngThresh) {
+            stackPtr++;
+            *(stack+(2*stackPtr))=x-1;
+            *(stack+(2*stackPtr)+1)=y-1;
+            *(tmpIm->layers[0]+x-1+((y-1)*sx)) *= -1.0;
+            *(tmpIm->layers[1]+x-1+((y-1)*sx)) *= -1.0;
+            *(tmpIm->layers[2]+x-1+((y-1)*sx)) *= -1.0;
+          }
+        }
+      }
+      if (x<sx-1&&y>0) {
+       R=*(tmpIm->layers[0]+x+1+((y-1)*sx));
+       G=*(tmpIm->layers[1]+x+1+((y-1)*sx));
+       B=*(tmpIm->layers[2]+x+1+((y-1)*sx));
+       if (R+G+B>0) {
+        rgb2hsv(R/255.0,G/255.0,B/255.0,&tH,&tS,&tV);
+        tHx=cos(tH);
+        tHy=sin(tH);
+        if (fabs((tHx*Hx)+(tHy*Hy))>colAngThresh) {
+         stackPtr++;
+         *(stack+(2*stackPtr))=x+1;
+         *(stack+(2*stackPtr)+1)=y-1;
+         *(tmpIm->layers[0]+x+1+((y-1)*sx)) *= -1.0;
+         *(tmpIm->layers[1]+x+1+((y-1)*sx)) *= -1.0;
+         *(tmpIm->layers[2]+x+1+((y-1)*sx)) *= -1.0;
+        }
+       }
+      }
+      if (x>0&&y<sy-1) {
+       R=*(tmpIm->layers[0]+x-1+((y+1)*sx));
+       G=*(tmpIm->layers[1]+x-1+((y+1)*sx));
+       B=*(tmpIm->layers[2]+x-1+((y+1)*sx));
+       if (R+G+B>0) {
+        rgb2hsv(R/255.0,G/255.0,B/255.0,&tH,&tS,&tV);
+        tHx=cos(tH);
+        tHy=sin(tH);
+        if (fabs((tHx*Hx)+(tHy*Hy))>colAngThresh) {
+         stackPtr++;
+         *(stack+(2*stackPtr))=x-1;
+         *(stack+(2*stackPtr)+1)=y+1;
+         *(tmpIm->layers[0]+x-1+((y+1)*sx)) *= -1.0;
+         *(tmpIm->layers[1]+x-1+((y+1)*sx)) *= -1.0;
+         *(tmpIm->layers[2]+x-1+((y+1)*sx)) *= -1.0;
+        }
+       }
+      }
+      if (x<sx-1&&y<sy-1) {
+       R=*(tmpIm->layers[0]+x+1+((y+1)*sx));
+       G=*(tmpIm->layers[1]+x+1+((y+1)*sx));
+       B=*(tmpIm->layers[2]+x+1+((y+1)*sx));
+       if (R+G+B>0) {
+        rgb2hsv(R/255.0,G/255.0,B/255.0,&tH,&tS,&tV);
+        tHx=cos(tH);
+        tHy=sin(tH);
+        if (fabs((tHx*Hx)+(tHy*Hy))>colAngThresh) {
+         stackPtr++;
+         *(stack+(2*stackPtr))=x+1;
+         *(stack+(2*stackPtr)+1)=y+1;
+         *(tmpIm->layers[0]+x+1+((y+1)*sx)) *= -1.0;
+         *(tmpIm->layers[1]+x+1+((y+1)*sx)) *= -1.0;
+         *(tmpIm->layers[2]+x+1+((y+1)*sx)) *= -1.0;
+        }
+       }
+      }
      }	// End while
 
      if (pixcnt>MIN_BLOB_SIZE)
@@ -1634,11 +1918,13 @@ void initGlut(char* winName)
 
  // Set video mode: double-buffered, color, depth-buffered
  glutInitDisplayMode (GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH);
+ fprintf(stderr,"GLUT_DISPLAY_MODE_POSSIBLE=%d (0 means the requested display mode, double-buffered/RGB/depth, isn't available on this display, which would explain a window that never appears)\n",glutGet(GLUT_DISPLAY_MODE_POSSIBLE));
 
  // Create window
  glutInitWindowPosition (0, 0);
  glutInitWindowSize(Win[0],Win[1]);
  windowID = glutCreateWindow(winName);
+ fprintf(stderr,"glutCreateWindow() returned windowID=%d (0 or negative means it failed)\n",windowID);
 
  // Setup callback functions to handle window-related events.
  // In particular, OpenGL has to be informed of which functions
@@ -1647,6 +1933,7 @@ void initGlut(char* winName)
  glutReshapeFunc(WindowReshape);   // Call WindowReshape whenever window resized
  glutDisplayFunc(FrameGrabLoop);   // Main display function is also the main loop
  glutKeyboardFunc(kbHandler);
+ glutKeyboardUpFunc(kbUpHandler);
 }
 
 void kbHandler(unsigned char key, int x, int y)
@@ -1771,7 +2058,7 @@ void kbHandler(unsigned char key, int x, int y)
   }
   else fprintf(stderr,"No offset calibration data, please capture robot height offsets (use 'z')\n");
   
-  f=fopen("colours.dat","r");
+  f=fopen(coloursFile,"r");
   if (f!=NULL)
   {
     fread(&Mhues[0],4*sizeof(double),1,f);
@@ -1806,14 +2093,19 @@ void kbHandler(unsigned char key, int x, int y)
   mcy=340;
   fprintf(stderr,"Starting corner selection - please place the crosshair at corners top-left, top-right, bottom-right, and bottom-left, and press space for each.\n");
  }
- if (key=='d'&&toggleProc>0) if (mcx<sx-1) mcx++;
- if (key=='a'&&toggleProc>0) if (mcx>1) mcx--;
- if (key=='w'&&toggleProc>0) if (mcy>1) mcy--;
- if (key=='s'&&toggleProc>0) if (mcy<sy-1) mcy++;
- if (key=='D'&&toggleProc>0) if (mcx<sx-6) mcx+=5;
- if (key=='A'&&toggleProc>0) if (mcx>5) mcx-=5;
- if (key=='W'&&toggleProc>0) if (mcy>5) mcy-=5;
- if (key=='S'&&toggleProc>0) if (mcy<sy-6) mcy+=5;
+ // Tab (held, tracked via kbUpHandler since GLUT doesn't report it as a
+ // modifier the way Shift is) takes priority over Shift for an even
+ // bigger step - calibrating all 4 corners in 2 minutes needs bigger
+ // jumps than Shift's 5px alone.
+ if (key=='d'&&toggleProc>0) { int st=g_tab_held?CALIB_TAB_STEP:1; if (mcx<sx-st-1) mcx+=st; }
+ if (key=='a'&&toggleProc>0) { int st=g_tab_held?CALIB_TAB_STEP:1; if (mcx>st) mcx-=st; }
+ if (key=='w'&&toggleProc>0) { int st=g_tab_held?CALIB_TAB_STEP:1; if (mcy>st) mcy-=st; }
+ if (key=='s'&&toggleProc>0) { int st=g_tab_held?CALIB_TAB_STEP:1; if (mcy<sy-st-1) mcy+=st; }
+ if (key=='D'&&toggleProc>0) { int st=g_tab_held?CALIB_TAB_STEP:5; if (mcx<sx-st-1) mcx+=st; }
+ if (key=='A'&&toggleProc>0) { int st=g_tab_held?CALIB_TAB_STEP:5; if (mcx>st) mcx-=st; }
+ if (key=='W'&&toggleProc>0) { int st=g_tab_held?CALIB_TAB_STEP:5; if (mcy>st) mcy-=st; }
+ if (key=='S'&&toggleProc>0) { int st=g_tab_held?CALIB_TAB_STEP:5; if (mcy<sy-st-1) mcy+=st; }
+ if (key=='\t') g_tab_held=1;
  if (key==' '&&toggleProc==2) 
  {
   fprintf(stderr,"Recorded corner %d at %f,%f\n",cornerIdx,mcx,mcy);
@@ -1836,7 +2128,7 @@ void kbHandler(unsigned char key, int x, int y)
  if (mod==1)
  {
   // Cache updated thresholds
-  f=fopen("colours.dat","w");
+  f=fopen(coloursFile,"w");
   fwrite(&Mhues[0],4*sizeof(double),1,f);
   fwrite(&Mrgb[0][0],4*3*sizeof(double),1,f);
   fwrite(&bgThresh,sizeof(double),1,f);
@@ -1937,7 +2229,7 @@ void yuyv_to_rgb (struct vdIn *vd, int sx, int sy)
    }   // End for x  
   }  
 }
-    
+
 struct vdIn *initCam(const char *videodevice, int width, int height)
 {
  /* 
@@ -1948,12 +2240,14 @@ struct vdIn *initCam(const char *videodevice, int width, int height)
 	unsigned char *p = NULL;
 	int hwaccel = 1;
 	const char *mode = NULL;
-	int format = V4L2_PIX_FMT_YUYV;
-    int i;					
+	int format = V4L2_PIX_FMT_MJPEG; // Was V4L2_PIX_FMT_YUYV
+	if (getenv("ROBOSOCCER_FORCE_YUYV")!=NULL) // Here just in case, but we're not going back
+    format = V4L2_PIX_FMT_YUYV;
+  int i;					
 	int grabmethod = 1;
 	int fps = 30;
 	unsigned char frmrate = 0;
-    char avifilename[1024]="video.avi";
+  char avifilename[1024]="video.avi";
 	int queryformats = 0;
 	int querycontrols = 0;
 	int readconfigfile = 0;
@@ -1973,8 +2267,32 @@ struct vdIn *initCam(const char *videodevice, int width, int height)
 			(videoIn, (char *) videodevice, width, height, fps, format,
 			 grabmethod, &avifilename[0]) < 0)
 		return(NULL);
+
+	// We lock auto-white-balance/auto-exposure/continuous-autofocus to fixed
+	// values. Not every camera supports every one of these controls.
+  // v4l2SetControl already no-ops safely when a control doesn't exist,
+  // so either way, it's safe to call
+#if CAM_LOCK_EXPOSURE
+	v4l2SetControl(videoIn, V4L2_CID_EXPOSURE_AUTO, 1); // "Manual Mode"
+	v4l2SetControl(videoIn, V4L2_CID_EXPOSURE_ABSOLUTE, CAM_EXPOSURE_TIME);
+#else
+	v4l2SetControl(videoIn, V4L2_CID_EXPOSURE_AUTO, 3); // Aperture Priority
+#endif
+#if CAM_LOCK_WB_FOCUS
+	v4l2SetControl(videoIn, V4L2_CID_AUTO_WHITE_BALANCE, 0);
+	v4l2SetControl(videoIn, V4L2_CID_WHITE_BALANCE_TEMPERATURE, CAM_WB_TEMP_K);
+	v4l2SetControl(videoIn, V4L2_CID_FOCUS_AUTO, 0);
+	v4l2SetControl(videoIn, V4L2_CID_FOCUS_ABSOLUTE, CAM_FOCUS_POS);
+#else
+	v4l2SetControl(videoIn, V4L2_CID_AUTO_WHITE_BALANCE, 1);
+	v4l2SetControl(videoIn, V4L2_CID_FOCUS_AUTO, 1);
+#endif
+
 	return(videoIn);		// Successfully opened a video device
 }
+
+#define TS_MS(a, b) (((b).tv_sec - (a).tv_sec) * 1000.0 + ((b).tv_nsec - (a).tv_nsec) / 1e6)
+#define FPS_WINDOW 30
 
 void getFrame(struct vdIn *videoIn, int sx, int sy)
 {
@@ -1983,19 +2301,95 @@ void getFrame(struct vdIn *videoIn, int sx, int sy)
  */
     double dtime;
 
+	// Detailed timing breakdown for the 'f' FPS readout. We print time blocked waiting for the
+	// camera (uvcGrab), time converting YUYV->RGB, and "everything else" =
+	// time since the previous getFrame() returned (blob detection, AI,
+	// drawing, logging, GL). If "wait" is prominent, the camera is the bottleneck
+	// (exposure / auto-exposure); if "other" is prominent, our processing is.
+	extern double g_dbg_dqbuf_ms, g_dbg_decode_ms, g_dbg_kernel_dt_ms;
+	extern unsigned g_dbg_seq_gap_total;
+	static struct timespec t_prev_end = {0, 0};
+	struct timespec t0, t1_, t2_;
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+
 	// Grab a frame from the video device
 	if (uvcGrab(videoIn) < 0) {
 		fprintf(stderr,"getFrame(): There was an error grabbing the frame from the webcam.\n");
 		return;
 	}
-    yuyv_to_rgb(videoIn, sx, sy); 
-    videoIn->getPict = 0;
+	clock_gettime(CLOCK_MONOTONIC, &t1_);
+  yuyv_to_rgb(videoIn, sx, sy); 
+  videoIn->getPict = 0;
+	clock_gettime(CLOCK_MONOTONIC, &t2_);
 
-	// Print FPS if needed.
-    frameNo++;
-    time(&time2);
-    dtime=difftime(time2,time1);
-    if (printFPS) fprintf(stderr,"FPS= %f\n",(double)frameNo/dtime);
+  static double sum_wait = 0, sum_conv = 0, sum_other = 0, sum_dq = 0, sum_dec = 0, sum_kdt = 0;
+  static int n_t = 0;
+  if (t_prev_end.tv_sec != 0) {
+      sum_other += TS_MS(t_prev_end, t0);
+      sum_wait += TS_MS(t0, t1_);
+      sum_conv += TS_MS(t1_, t2_);
+      sum_dq += g_dbg_dqbuf_ms;
+      sum_dec += g_dbg_decode_ms;
+      sum_kdt += g_dbg_kernel_dt_ms;
+      n_t++;
+      if (n_t == 60) {
+          if (printFPS) {
+              fprintf(stderr, "frame budget (avg of 60): wait-for-camera %.1f ms | yuyv->rgb %.1f ms | our processing+display %.1f ms\n",
+                      sum_wait / n_t, sum_conv / n_t, sum_other / n_t);
+              fprintf(stderr, "   inside grab: DQBUF block %.1f ms | memcpy+jpeg_decode %.1f ms | kernel frame spacing %.1f ms | frames dropped by driver so far: %u\n",
+                      sum_dq / n_t, sum_dec / n_t, sum_kdt / n_t, g_dbg_seq_gap_total);
+              {
+                  unsigned bt_calls, bt_over; double bt_avg, bt_max;
+                  drive_get_bt_stats(&bt_calls, &bt_over, &bt_avg, &bt_max);
+                  fprintf(stderr, "   BT commands (last 60 frames): %u sent, %u overwritten before sending | BT call time avg %.0f ms, max %.0f ms\n",
+                          bt_calls, bt_over, bt_avg, bt_max);
+              }
+              long rss_pages = 0;
+              // We read this special linux file to get stats about ourselves. Note that this is only
+              // called every 60 frames, ~2 seconds, so it's not a performance issue. If any of these
+              // numbers suddenly spike, then something might be very wrong. Be sure that whatever is
+              // causing said spike is intentional. I needed this to verify OpenMP was actually doing
+              // its thing
+              FILE *sm = fopen("/proc/self/statm", "r");
+              if (sm) {
+                long sz;
+                if (fscanf(sm, "%ld %ld", &sz, &rss_pages) != 2)
+                  rss_pages = 0;
+                fclose(sm);
+              }
+              fprintf(stderr, "   our processing split (avg ms/frame): bg-subtract %.1f | field-unwarp %.1f | blob-detect %.1f | AI(track+logic+log) %.1f | render-blobs %.1f | display/GL %.1f || blobs=%d  RSS=%ld MB  OpenMP threads=%d\n",
+                      g_stage_ms[ST_BGSUB] / n_t, g_stage_ms[ST_UNWARP] / n_t, g_stage_ms[ST_BLOBS] / n_t,
+                      g_stage_ms[ST_AI] / n_t, g_stage_ms[ST_RENDER] / n_t, g_stage_ms[ST_DISPLAY] / n_t,
+                      g_dbg_nblobs, rss_pages * 4096 / (1024 * 1024),
+                      OPENMP_THREADS);
+          }
+          for (int k = 0; k < ST_N; k++)
+            g_stage_ms[k] = 0;
+          sum_wait = sum_conv = sum_other = sum_dq = sum_dec = sum_kdt = 0;
+          n_t = 0;
+      }
+  }
+  t_prev_end = t2_;
+
+	// Print FPS if needed. This used to print frameNo / (whole seconds since
+	// time1), a running average from program start.
+	frameNo++;
+  static struct timespec stamps[FPS_WINDOW];
+  static int nstamps = 0, head = 0;
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  if (nstamps == FPS_WINDOW) {
+      struct timespec old = stamps[head];
+      double span = (now.tv_sec - old.tv_sec) + (now.tv_nsec - old.tv_nsec) / 1e9;
+      if (printFPS && span > 0)
+          fprintf(stderr, "FPS= %.1f (last %d frames, %.0f ms/frame)\n",
+                  (FPS_WINDOW) / span, FPS_WINDOW, 1000.0 * span / FPS_WINDOW);
+  } else {
+      nstamps++;
+  }
+  stamps[head] = now;
+  head = (head + 1) % FPS_WINDOW;
+  (void)dtime;
 }
 
 void closeCam(struct vdIn *videoIn)

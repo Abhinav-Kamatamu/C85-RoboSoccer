@@ -115,6 +115,17 @@ extern int message_id_counter;		// <-- Global message id counter
 
 // Set up a socket to communicate with your Lego EV3 kit
 int BT_open(const char *device_id);
+// Creates a real but UNCONNECTED socket, without attempting to reach any
+// device, for running without the robot connected (e.g. testing the
+// camera/vision pipeline alone). Every BT_* function dereferences the
+// shared socket_id with no NULL check anywhere in this file, so skipping
+// BT_open() entirely leaves it NULL and crashes the instant anything
+// calls a BT_* function.
+// This keeps socket_id non-NULL so write()/read() on it fail normally
+// (ENOTCONN) and each function's own existing reply-byte error handling
+// takes over instead of segfaulting. Returns 0 on success, -1 on failure
+// (same convention as BT_open()).
+int BT_open_offline(void);
 
 // Close open socket to your EV3 ending the communication with the bot
 int BT_close();
@@ -172,4 +183,9 @@ int BT_set_LED_colour(int colour);
 int BT_draw_image_from_file(int colour, int x_0, int y_0, const char *file_path);
 int BT_restore_previous_display(int no);
 int BT_store_current_display(int no);
+
+int BT_turn_speed(char lport, char lspeed, char rport, char rspeed); // Same as BT_turn, but regulated speed. Immune to battery drift
+int BT_read_battery_voltage(double *volts);	// Battery voltage in volts (read the brick)
+int BT_read_battery_pct(int *pct); // Battery level 0-100, same quantity the brick's screen shows
+
 #endif

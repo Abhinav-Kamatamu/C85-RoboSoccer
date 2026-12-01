@@ -29,8 +29,13 @@
 ***************************************************************************/
 
 #include "roboAI.h"			// <--- Look at this header file!
+#include "logic/mode_penalty.h"
+#include "logic/mode_chase.h"
+#include "logic/mode_soccer.h"
 extern int sx;              // Get access to the image size from the imageCapture module
 extern int sy;
+extern char coloursFile[256]; // Whatever calibration file imageCapture.c actually loaded
+                               // (colours.dat by default, or argv[4] if one was given)
 int laggy=0;
 
 /**************************************************************
@@ -210,7 +215,7 @@ struct blob *id_coloured_blob2(struct RoboAI *ai, struct blob *blobs, int col)
  // the user in the U.I.
  if (Mh[0]==-1)
  {
-  f=fopen("colours.dat","r");
+  f=fopen(coloursFile,"r");
   if (f!=NULL)
   {
    fread(&Mh[0],4*sizeof(double),1,f);
@@ -500,7 +505,7 @@ void id_bot(struct RoboAI *ai, struct blob *blobs)
  
  track_agents(ai,blobs);		// Call the tracking function to find each agent
 
- BT_drive(LEFT_MOTOR, RIGHT_MOTOR, 30);			// Start forward motion to establish heading
+ BT_drive(LEFT_MOTOR, RIGHT_MOTOR, -30);			// Start forward motion to establish heading
                                                 // Will move for a few frames.
   
  if (ai->st.selfID==1&&ai->st.self!=NULL)
@@ -773,6 +778,12 @@ void AI_main(struct RoboAI *ai, struct blob *blobs, void *state)
    state transitions and with calling the appropriate function based on what
    the bot is supposed to be doing.
   *****************************************************************************/
+  if (ai->st.state >= 101 && ai->st.state < 200)
+    mode_penalty_step(ai, blobs);
+  else if (ai->st.state >= 201 && ai->st.state < 300)
+    mode_chase_step(ai, blobs);
+  else if (ai->st.state >= 1 && ai->st.state < 100)
+    mode_soccer_step(ai, blobs);
 //  fprintf(stderr,"Just trackin'!\n");	// bot, opponent, and ball.
 //  track_agents(ai,blobs);		// Currently, does nothing but endlessly track
  }
