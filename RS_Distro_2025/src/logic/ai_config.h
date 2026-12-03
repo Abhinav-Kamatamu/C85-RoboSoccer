@@ -9,6 +9,7 @@
 #ifndef ROBOSOCCER_AI_CONFIG_H
 #define ROBOSOCCER_AI_CONFIG_H
 
+#define HEADING_DIRECTION 1 // 1 forward, -1 backward
 // **** hardware ****
 #define WHEEL_TRACK_CM        20.5   // wheel centre to wheel centre, cm
 // Un-geared bench value (0.38) scaled x3 for the 36T:12T gear train. Turn rate
@@ -38,16 +39,11 @@
 #define SPEED_API_TO_DEGPS_GAIN  2.1  // 5.133 bench x3 gear ratio x 12.8/20.5
 
 // Bot footprint relative to the TRACKED POINT (uniform blob centroid).
-// The jersey is 17.3 (front-to-back) x 5.5, centred side to side, with its
-// back edge on the back of the bot, so its centre is 8.65cm from the back.
-// The bot is a full width block under the jersey (wheel centres 20.5cm apart
-// with ~4cm outside each, so 28.5cm wide) plus a narrower prong box that
-// sticks out 7.3cm past the front of the jersey and is 12.5cm wide.
-#define BOT_FRONT_CM          15.95  // tracked point -> prong tips
-#define BOT_BODY_FRONT_CM     8.65   // tracked point -> front of the full width block
-#define BOT_REAR_CM           8.65   // tracked point -> back of bot
-#define BOT_HALF_WIDTH_CM     14.25  // half the body width
-#define BOT_PRONG_HALF_WIDTH_CM 6.25 // half the prong box width
+#define BOT_FRONT_CM          15.0   // tracked point -> prong tips
+#define BOT_BODY_FRONT_CM     13.0   // tracked point -> front of the full width block
+#define BOT_REAR_CM           17.2   // tracked point -> back of bot
+#define BOT_HALF_WIDTH_CM     10.8   // half the body width
+#define BOT_PRONG_HALF_WIDTH_CM 9.25 // half the prong box width
 
 // Enemy size. We shall pick a preset that fits it.
 // Change OPP_SIZE_PRESET to switch, or pass -DOPP_SIZE_PRESET=1 when compiling.

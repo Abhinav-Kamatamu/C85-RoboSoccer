@@ -97,9 +97,9 @@ void *bt_thread_fn(void *arg) {
         if (is_stop)
             BT_all_stop(brake);
         else if (use_regulated)
-            BT_turn_speed(LEFT_MOTOR, -lp, RIGHT_MOTOR, -rp);
+            BT_turn_speed(LEFT_MOTOR, HEADING_DIRECTION * lp, RIGHT_MOTOR, HEADING_DIRECTION * rp);
         else
-            BT_turn(LEFT_MOTOR, -lp, RIGHT_MOTOR, -rp);
+            BT_turn(LEFT_MOTOR, HEADING_DIRECTION * lp, RIGHT_MOTOR, HEADING_DIRECTION * rp);
         double bt_dt = maintenant() * 1e3 - bt_t0;
         pthread_mutex_lock(&g_cmd.lock);
         g_bt_calls++;
