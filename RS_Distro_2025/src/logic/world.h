@@ -40,6 +40,7 @@ typedef struct {
 typedef struct {
     double v;  // forward speed, cm/s (negative = reverse)
     double w;  // turn rate, rad/s (+ = clockwise, see angle convention above)
+    double roller; // ball roller power, 0 = off, ROLLER_IN_POWER = pull in
 } Motion;
 
 typedef enum { SKILL_RUNNING, SKILL_DONE, SKILL_FAILED } SkillStatus;

@@ -5,6 +5,7 @@
 #include <math.h>
 #include <stddef.h>
 
+// What angle do I need to turn in radians to face a point target?
 double heading_err_rad(const World *w, Vec2 target) {
     double desired = angle_of(vec2_sub(target, w->self.pos));
     return angle_diff_rad(desired, angle_of(w->self.heading));
@@ -162,11 +163,15 @@ SkillStatus skill_goto(const World *w, Vec2 target, int reset, Motion *out) {
 }
 
 SkillStatus skill_chase(const World *w, Vec2 target, Motion *out) {
+
+    // Face ball, but don't try to chase it if it's behind us. We will just orbit it instead.
     static double committed_sign = 1.0;
     // The error is the target theta - our current theta
     double err_rad = stabilize_turn_sign(heading_err_rad(w, target), &committed_sign);
     // The angular velocity we want to enact to correct the error in angle
     double w_cmd = clampd(HEADING_TURN_GAIN * err_rad, -MAX_W_RADPS, MAX_W_RADPS);
+
+
     // Ball in the pouch. Steer GENTLY, ignore wobble.
     // TODO: In an actual game with a real opponent, we prob can't afford to move slowly.
     // Maybe consider adding a physics engine so we can probabalistically calculate the balls
@@ -179,6 +184,8 @@ SkillStatus skill_chase(const World *w, Vec2 target, Motion *out) {
         else
             w_cmd *= CARRY_GAIN_SCALE;
     }
+
+
     // The linear velocity we want to enact this frame
     double v_cmd = GOTO_V_CMPS * (0.5 + 0.5 * cos(err_rad));
     out->v = v_cmd;
@@ -408,18 +415,41 @@ SkillStatus skill_hold(const World *w, Motion *out) {
     return SKILL_RUNNING;
 }
 
-// 1 if the ball's centre is in the prong basket, in the bot's own frame
-// (fwd along heading, lat sideways). See BALL_WITH_US_SLACK_CM.
 int ball_with_us(const World *w) {
     if (!w->self.valid || !w->ball.valid)
         return 0;
-    Vec2 d = vec2_sub(w->ball.pos, w->self.pos);
-    Vec2 side = {-w->self.heading.y, w->self.heading.x};
-    double fwd = vec2_dot(d, w->self.heading);
-    double lat = vec2_dot(d, side);
-    return fwd >= BOT_BODY_FRONT_CM &&
-           fwd <= BOT_FRONT_CM + BALL_RADIUS_CM + BALL_WITH_US_SLACK_CM &&
-           fabs(lat) <= BOT_PRONG_HALF_WIDTH_CM;
+    // close enough, and roughly in front of us
+    double dist = vec2_dist(w->ball.pos, w->self.pos);
+    double err = fabs(rad_to_deg(heading_err_rad(w, w->ball.pos)));
+    return dist <= BALL_WITH_US_DIST_CM && err <= BALL_WITH_US_DEG;
+}
+
+// Roller power for this frame. Polled every frame, never blocks. Pulls in
+// right away when we get the ball, then for ROLLER_ON_S every
+// ROLLER_PERIOD_S while we keep it. Off without the ball.
+double roller_update(double now, int has_ball) {
+    static int have = 0;      // had the ball last frame
+    static double t_on = 0;   // when the current pulse started
+    if (!has_ball) {
+        have = 0;
+        return 0;
+    }
+    if (!have || now - t_on >= ROLLER_PERIOD_S) {
+        have = 1;
+        t_on = now;
+    }
+    return (now - t_on < ROLLER_ON_S) ? ROLLER_IN_POWER : 0;
+}
+
+// Roller latch,  stop wins when both are set. See skills.h for how to call it,
+// but in short, we set the static int on using the parameters.
+double roller_go(int start, int stop) {
+    static int on = 0;
+    if (start)
+        on = 1;
+    if (stop)
+        on = 0;
+    return on ? ROLLER_IN_POWER : 0;
 }
 
 SkillStatus skill_leave_wall(const World *w, Motion *out, int reset) {

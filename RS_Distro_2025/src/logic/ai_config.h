@@ -38,16 +38,10 @@
 #define SPEED_API_TO_DEGPS_GAIN  2.1  // 5.133 bench x3 gear ratio x 12.8/20.5
 
 // Bot footprint relative to the TRACKED POINT (uniform blob centroid).
-// The jersey is 17.3 (front-to-back) x 5.5, centred side to side, with its
-// back edge on the back of the bot, so its centre is 8.65cm from the back.
-// The bot is a full width block under the jersey (wheel centres 20.5cm apart
-// with ~4cm outside each, so 28.5cm wide) plus a narrower prong box that
-// sticks out 7.3cm past the front of the jersey and is 12.5cm wide.
-#define BOT_FRONT_CM          15.95  // tracked point -> prong tips
-#define BOT_BODY_FRONT_CM     8.65   // tracked point -> front of the full width block
-#define BOT_REAR_CM           8.65   // tracked point -> back of bot
-#define BOT_HALF_WIDTH_CM     14.25  // half the body width
-#define BOT_PRONG_HALF_WIDTH_CM 6.25 // half the prong box width
+#define BOT_FRONT_CM          20.0   // tracked point -> prong tips
+#define BOT_BODY_FRONT_CM     18.0   // tracked point -> front of the full width block
+#define BOT_REAR_CM           12.2   // tracked point -> back of bot
+#define BOT_HALF_WIDTH_CM     10.8   // half the body width
 
 // Enemy size. We shall pick a preset that fits it.
 // Change OPP_SIZE_PRESET to switch, or pass -DOPP_SIZE_PRESET=1 when compiling.
@@ -74,6 +68,19 @@
 // We don't really know which way the opponent faces, so treat it as the circle that
 // covers its box at any angle: half the diagonal. Note that we need <math.h> where used.
 #define OPP_RADIUS_CM         (0.5 * sqrt(OPP_LENGTH_CM * OPP_LENGTH_CM + OPP_WIDTH_CM * OPP_WIDTH_CM))
+
+// **** vector field (field_at) ****
+// The pull to the target is 1. k is how hard an obstacle pushes when touching,
+// d0 is how far past touching its push reaches.
+#define FIELD_LOOKAHEAD_CM    25.0  // steer at a point this far along the field
+#define FIELD_OPP_D0_CM       25.0
+#define FIELD_OPP_K           2.0
+#define FIELD_WALL_D0_CM      15.0
+#define FIELD_WALL_K          1.5
+#define FIELD_MIN_GAP_CM      3.0   // floor on the gap so k/d^2 stays finite
+// Going round a blocking opponent, how much toward the ball to lean.
+// 0 = straight sideways, 1 = 45 degrees in
+#define FIELD_SIDE_FWD        0.3
 
 // **** perception; pixel -> cm (bench test 1, NOT uniform in x/y) ****
 #define PX_PER_CM_X           7.5
@@ -180,6 +187,7 @@
 #define TURN_SETTLE_MAX_S     1.0    // settle timeout even if still turning
 #define LATERAL_TURN_GAIN     0.05
 #define GOTO_V_CMPS           45.0
+#define CARRY_V_CMPS          70.0   // attack speed while the ball is with us
 #define GOTO_SLOWDOWN_CM      10.0
 #define MAX_W_RADPS           4.75
 // "Bruh the ball vanished mid-strike but was already this close" will be deemed a
@@ -253,13 +261,20 @@
 #define CARRY_DEADBAND_DEG     8.0
 #define ENGAGE_BALL_DEG        60.0
 #define HARD_WALL_MARGIN_CM    12.0
-// Ball "with us" = its centre is in the prong basket in the bot's own frame.
-// Forward from the front of the block to BALL_WITH_US_SLACK_CM past where a
-// ball just touching the prong tips would sit, and sideways no wider than the
-// prong box. Held through BALL_WITH_US_HOLD_FRAMES of dropout since the prongs
-// can hide the ball from the camera.
-#define BALL_WITH_US_SLACK_CM    2.0
+// Ball "with us" = its centre is within BALL_WITH_US_DIST_CM of our tracked
+// point (the uniform centre) and within BALL_WITH_US_DEG of straight ahead.
+// Measured the ball sits 7.2 cm ahead of the front tip of the uniform, so the
+// distance is half the uniform plus that, with a little slack. Held through
+// BALL_WITH_US_HOLD_FRAMES of dropout since the robot can hide the ball.
+#define UNIFORM_LEN_CM           18.0  // front tip to back tip of our uniform, from the notes, recheck
+#define BALL_WITH_US_DIST_CM     (UNIFORM_LEN_CM / 2.0 + 7.2 + 2.0)
+#define BALL_WITH_US_DEG         50.0
 #define BALL_WITH_US_HOLD_FRAMES 6
+// Ball sucker/spitter on KICK_MOTOR. While the ball is with us it pulls in for
+// ROLLER_ON_S every ROLLER_PERIOD_S. I forgot the right sign for roller in.
+#define ROLLER_IN_POWER   60.0
+#define ROLLER_PERIOD_S   5.0
+#define ROLLER_ON_S       1.0
 // Every wall recovery turn runs at WALL_CARRY_W_RADPS, with or without the
 // ball, so we do not accidentally lose ball
 // On a straight wall it is a one wheel pivot. 

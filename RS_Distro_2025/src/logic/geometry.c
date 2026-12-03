@@ -139,20 +139,15 @@ double dist_to_nearest_wall(Vec2 pos, Vec2 field_min, Vec2 field_max) {
     return m;
 }
 
-// The bot is a full width block plus a narrower prong box in front. These are
-// its outer corners in the bot's own frame (fwd along heading, lat sideways).
-// The prong box's back corners sit on the block's front edge, so they never
-// matter.
-static const double g_out_fwd[6] = {BOT_FRONT_CM, BOT_FRONT_CM,
-                                    BOT_BODY_FRONT_CM, BOT_BODY_FRONT_CM,
-                                    -BOT_REAR_CM, -BOT_REAR_CM};
-static const double g_out_lat[6] = {BOT_PRONG_HALF_WIDTH_CM, -BOT_PRONG_HALF_WIDTH_CM,
-                                    BOT_HALF_WIDTH_CM, -BOT_HALF_WIDTH_CM,
-                                    BOT_HALF_WIDTH_CM, -BOT_HALF_WIDTH_CM};
+#define BOT_CORNERS 4
+static const double g_out_fwd[BOT_CORNERS] = {BOT_FRONT_CM, BOT_FRONT_CM,
+                                              -BOT_REAR_CM, -BOT_REAR_CM};
+static const double g_out_lat[BOT_CORNERS] = {BOT_HALF_WIDTH_CM, -BOT_HALF_WIDTH_CM,
+                                              BOT_HALF_WIDTH_CM, -BOT_HALF_WIDTH_CM};
 
 double bot_spin_radius(void) {
     double r = 0;
-    for (int i = 0; i < 6; i++)
+    for (int i = 0; i < BOT_CORNERS; i++)
         r = fmax(r, hypot(g_out_fwd[i], g_out_lat[i]));
     return r;
 }
@@ -168,17 +163,16 @@ double footprint_point_dist(Vec2 pos, Vec2 heading, Vec2 p) {
     Vec2 side = {-heading.y, heading.x};
     Vec2 d = vec2_sub(p, pos);
     double f = vec2_dot(d, heading), l = vec2_dot(d, side);
-    return fmin(box_dist(f, l, -BOT_REAR_CM, BOT_BODY_FRONT_CM, BOT_HALF_WIDTH_CM),
-                box_dist(f, l, BOT_BODY_FRONT_CM, BOT_FRONT_CM, BOT_PRONG_HALF_WIDTH_CM));
+    return box_dist(f, l, -BOT_REAR_CM, BOT_FRONT_CM, BOT_HALF_WIDTH_CM);
 }
 
 double footprint_wall_dist(Vec2 pos, Vec2 heading, Vec2 field_min, Vec2 field_max,
                            Vec2 *inward_out) {
     // Against straight walls the closest point of the outline is always one
-    // of its outer corners, so checking these 6 is exact
+    // of its corners
     Vec2 side = {-heading.y, heading.x};
     double best = 1e9;
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < BOT_CORNERS; i++) {
         Vec2 c = vec2_add(pos, vec2_add(vec2_scale(heading, g_out_fwd[i]), vec2_scale(side, g_out_lat[i])));
         double d = dist_to_nearest_wall(c, field_min, field_max);
         if (d < best) {
@@ -316,6 +310,9 @@ static double seg_point_dist(Vec2 a, Vec2 b, Vec2 p) {
     return vec2_dist(p, vec2_add(a, vec2_scale(ab, t)));
 }
 
+
+// TODO: Replace with vector field logic to avoid opponent and walls.
+// At walls, we immediately go to wall_stuck, so we don't need to worry about the wall here.
 Vec2 plan_avoid_point(
     Vec2 from, Vec2 to, Vec2 obstacle, double block_cm,
     double clear_cm, Vec2 field_min, Vec2 field_max
@@ -375,3 +372,107 @@ Vec2 plan_avoid_point(
         return cand[other];
     return (clr[pref] >= clr[other]) ? cand[pref] : cand[other];
 }
+
+// ========================================================================
+// VECTOR FIELDS IMPLEMENTATION (YAY)
+// ========================================================================
+
+// Push away from one round obstacle. The gap is from our outline
+//  to the edge of obstacle circle, the direction is centre to centre.
+// Zero once the gap is d0 or more, k when touching.
+// k/d^2, shifted to 0 at d0 and scaled so it is k at the floor
+static double push_mag(Obstacle o, double d) {
+    double far = 1.0 / (o.d0 * o.d0);
+    double near = 1.0 / (FIELD_MIN_GAP_CM * FIELD_MIN_GAP_CM);
+    return o.k * (1.0 / (d * d) - far) / (near - far);
+}
+
+static Vec2 repel_point(const World *w, Obstacle o) {
+    Vec2 zero = {0, 0};
+    double d = footprint_point_dist(w->self.pos, w->self.heading, o.pos) - o.rad;
+    if (d < FIELD_MIN_GAP_CM)
+        d = FIELD_MIN_GAP_CM; // touching or overlapping
+    if (d >= o.d0)
+        return zero;
+    Vec2 away = vec2_normalize(vec2_sub(w->self.pos, o.pos));
+
+    // To prevent wobbling, we want to go straight for ball once we clear the opp
+    Vec2 toward = vec2_normalize(vec2_sub(o.pos, w->self.pos));
+    double facing = fmax(0, vec2_dot(w->self.heading, toward)); // 1 = heading straight at it, 0 = beside or behind
+
+    // so we scale the push by how much we are facing it.
+    return vec2_scale(away, push_mag(o, d)*facing);
+}
+
+// Push off one wall. The gap is from our closest outline corner to that wall,
+// the direction is straight back into the field. inward is that direction.
+static Vec2 repel_wall(const World *w, Obstacle o, Vec2 inward) {
+    Vec2 zero = {0, 0};
+    Vec2 h = w->self.heading;
+    Vec2 side = {-h.y, h.x};
+    double d = 1e9;
+    for (int i = 0; i < BOT_CORNERS; i++) {
+        Vec2 c = vec2_add(w->self.pos, vec2_add(vec2_scale(h, g_out_fwd[i]), vec2_scale(side, g_out_lat[i])));
+        // how far this corner is from the wall, measured along inward
+        double gap = vec2_dot(vec2_sub(c, o.pos), inward);
+        if (gap < d)
+            d = gap;
+    }
+    if (d < FIELD_MIN_GAP_CM)
+        d = FIELD_MIN_GAP_CM;
+    if (d >= o.d0)
+        return zero;
+    return vec2_scale(inward, push_mag(o, d));
+}
+
+// Direction to steer this frame. Pull toward target plus a push from every
+// obstacle k > 0. Caller decides which slots are on, so attack mode is opponent and walls, 
+// staging adds the ball. For wall slots only k and d0 are used, the wall itself comes 
+// from the field. Not normalized, caller's problem
+Vec2 field_at(const World *w, Vec2 target, const Obstacle *obs) {
+    // attraction pull, always length 1 for now...
+    Vec2 sum = vec2_normalize(vec2_sub(target, w->self.pos));
+
+    // opponent
+    if (obs[OBS_OPP].k > 0)
+        sum = vec2_add(sum, repel_point(w, obs[OBS_OPP]));
+
+    // ball, only while staging
+    if (obs[OBS_BALL].k > 0)
+        sum = vec2_add(sum, repel_point(w, obs[OBS_BALL]));
+
+    // walls, pos is any point on that wall
+    Vec2 lo = w->field_min, hi = w->field_max;
+    if (obs[OBS_WALL_N].k > 0) {
+        Obstacle o = obs[OBS_WALL_N];
+        o.pos = lo;
+        sum = vec2_add(sum, repel_wall(w, o, (Vec2){0, 1}));
+    }
+    if (obs[OBS_WALL_S].k > 0) {
+        Obstacle o = obs[OBS_WALL_S];
+        o.pos = hi;
+        sum = vec2_add(sum, repel_wall(w, o, (Vec2){0, -1}));
+    }
+    if (obs[OBS_WALL_W].k > 0) {
+        Obstacle o = obs[OBS_WALL_W];
+        o.pos = lo;
+        sum = vec2_add(sum, repel_wall(w, o, (Vec2){1, 0}));
+    }
+    if (obs[OBS_WALL_E].k > 0) {
+        Obstacle o = obs[OBS_WALL_E];
+        o.pos = hi;
+        sum = vec2_add(sum, repel_wall(w, o, (Vec2){-1, 0}));
+    }
+    return sum;
+}
+
+// Prevent wobbling by passing through a filter where we call it? Or use same values
+// 
+//
+// Let's test this works for opponent dodging and wall dodging
+// mode_soccer.c:115-118, inside run_attack:
+// if (opp valid and steer_to not on top of opp)
+//     steer_to = plan_avoid_point(self.pos, steer_to, opp.pos, ...)
+// becomes something like:
+// steer_to = self.pos + normalize(field_at(w, steer_to, obs)) * LOOKAHEAD_CM
+

@@ -62,6 +62,8 @@ static int next_ready(World *w, SkillStatus s, double t) {
 // so it still generally aims instead of only bumping the ball sideways.
 // No staging, no align phase, no abort-on-bad-angle: it reacts every frame
 // from whatever angle it's actually at, the same way chase does.
+//
+// TODO: edit this to use vector field logic to avoid ball and stage behind it, aligned with the goal.
 static SkillStatus run_attack(World *w, Motion *out) {
     Vec2 steer_to = w->their_goal;
     // Tried twice to make S_ATTACK aware of "ball near a wall" and both
@@ -98,33 +100,54 @@ static SkillStatus run_attack(World *w, Motion *out) {
         Vec2 line = vec2_normalize(vec2_sub(w->their_goal, w->ball.pos));
         steer_to = vec2_add(w->ball.pos, vec2_scale(line, carrot));
     }
-    // Detour around the opponent if the straight line to steer_to runs
-    // through it, same plan_avoid_point() P_GOTO_STAGING uses for the
-    // ball. Re-evaluated fresh every frame (no detour_done tracking like
-    // P_GOTO_STAGING has) because both self and the opponent keep moving
-    // here, unlike the stationary-ball case that tracking was for.
-    //
-    // BUT: skip the detour entirely when the opponent is right on top of
-    // steer_to itself (e.g. marking the ball) - confirmed by testing
-    // against a stationary opponent that plan_avoid_point's side choice
-    // then has nothing stable to anchor to and flips frame to frame
-    // (no committed-side memory, unlike P_GOTO_STAGING), so self just
-    // juddered in place for 15+ seconds instead of closing in. The
-    // OPP_DANGER_CM speed cap below still guarantees we don't ram it -
-    // this only gives up on steering AROUND it in this one tight case.
-    if (w->opp.valid && vec2_dist(steer_to, w->opp.pos) >= OPP_AVOID_CLEAR_CM) {
-        steer_to = plan_avoid_point(w->self.pos, steer_to, w->opp.pos,
-                                    OPP_AVOID_BLOCK_CM, OPP_AVOID_CLEAR_CM,
-                                    w->field_min, w->field_max);
+    // Bend the path around the opponent and off the walls.
+    // Ball is the target, not an obstacle, so we shall keep it zeroed out.
+    Obstacle obs[OBS_COUNT] = {0}; // zeroed out
+    if (w->opp.valid)
+        obs[OBS_OPP] = (Obstacle){w->opp.pos, OPP_RADIUS_CM, FIELD_OPP_D0_CM, FIELD_OPP_K};
+    for (int i = OBS_WALL_N; i <= OBS_WALL_W; i++) {
+        obs[i].d0 = FIELD_WALL_D0_CM;
+        obs[i].k = FIELD_WALL_K;
+    }
+    Vec2 f = field_at(w, steer_to, obs);
+    // If opponent is blocking the ball, we want to choose one side with more room to go around it to ball...
+    static double side = 0; // 0 = not picked yet, +1 or -1 = the side we picked
+    Vec2 segment = vec2_sub(steer_to, w->self.pos); // vector from us to ball
+    double len = vec2_len(segment);
+    Vec2 pull = vec2_normalize(segment);
+    int blocked = 0;
+    if (w->opp.valid && len > 1e-6) {
+        Vec2 relative = vec2_sub(w->opp.pos, w->self.pos); // opponent relative to us
+        double along = vec2_dot(relative, pull); // how far ahead of us it is
+        double lateral = relative.x * pull.y - relative.y * pull.x; // how far off our line it is
+        double block_reach = BOT_FRONT_CM + OPP_RADIUS_CM + FIELD_OPP_D0_CM;
+        blocked = along > 0 && along < len && along < block_reach && fabs(lateral) < OPP_RADIUS_CM + BOT_HALF_WIDTH_CM;
+    }
+    if (blocked) {
+        Vec2 left = {-pull.y, pull.x};
+        if (side == 0) {
+            // pick the side that points toward the middle of the field
+            Vec2 mid = vec2_scale(vec2_add(w->field_min, w->field_max), 0.5);
+            side = (vec2_dot(left, vec2_sub(mid, w->self.pos)) >= 0) ? 1.0 : -1.0;
+        }
+        // mostly sideways, a little toward the ball, so we arc round it
+        Vec2 go = vec2_add(vec2_scale(left, side), vec2_scale(pull, FIELD_SIDE_FWD));
+        steer_to = vec2_add(w->self.pos, vec2_scale(vec2_normalize(go), FIELD_LOOKAHEAD_CM));
+    } 
+    else {
+        side = 0; // we are cleared, so next time we are blocked we can pick a side again
+        // Normal case: not blocked
+        if (vec2_len(f) > 0.05)
+            steer_to = vec2_add(w->self.pos, vec2_scale(vec2_normalize(f), FIELD_LOOKAHEAD_CM));
     }
     SkillStatus s = skill_chase(w, steer_to, out);
-
-    // skill_chase has no distance-based slowdown of its own (see
-    // ai_config.h's BALL_CAPTURE_DIST_CM comment) - taper OUR speed once
-    // close to the actual ball (not steer_to, which sits STRIKE_CARROT_CM
-    // beyond it) so contact is a controlled touch into the pouch instead
-    // of a full-speed kick, without slowing down the long approach.
-    if (w->ball.valid) {
+    int holding = ball_with_us(w);
+    if (holding) {
+        // Needs to move faster cos it's so slow, still slower while turning
+        out->v = CARRY_V_CMPS * (0.5 + 0.5 * cos(heading_err_rad(w, steer_to)));
+    }
+    // Taper speed fown as we approach the ball, so we don't overshoot and fling it off our possession.
+    else if (w->ball.valid) {
         double ball_d = vec2_dist(w->self.pos, w->ball.pos);
         if (ball_d < BALL_CAPTURE_DIST_CM) {
             double frac = BALL_CAPTURE_MIN_V_FRAC +
@@ -132,6 +155,10 @@ static SkillStatus run_attack(World *w, Motion *out) {
             out->v *= frac;
         }
     }
+    // Suck until we have ball!!!
+    int start = !ball_with_us(w); // no ball yet, so suck
+    int stop  = ball_with_us(w); // ball is in, stop
+    out->roller = roller_go(start, stop);
     return s;
 }
 

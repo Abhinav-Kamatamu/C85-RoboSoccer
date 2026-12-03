@@ -117,4 +117,19 @@ double perp_dist_to_line(Vec2 p, Vec2 a, Vec2 b);
 Vec2 fix_heading_sign(Vec2 raw, Vec2 vel, double trust_speed_cmps, Vec2 *last_good,
                        int *flip_streak, int confirm_frames);
 
+// One obstacle slot for field_at(). k = 0 means the slot is off.
+typedef struct {
+    Vec2 pos;    // centre, cm (unused for walls)
+    double rad;  // its own size, cm (our size is added by field_at)
+    double d0;   // how far past touching the push reaches, cm
+    double k;    // push when touching, the pull to the target is 1
+} Obstacle;
+
+// Slot names for the obstacle array, OBS_COUNT is how many slots
+enum { OBS_OPP, OBS_BALL, OBS_WALL_N, OBS_WALL_S, OBS_WALL_E, OBS_WALL_W, OBS_COUNT };
+
+// Pull toward target plus a push from every slot that is on. obs must hold
+// OBS_COUNT slots. Returns a direction to steer, not normalized.
+Vec2 field_at(const World *w, Vec2 target, const Obstacle *obs);
+
 #endif

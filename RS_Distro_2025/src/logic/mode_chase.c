@@ -58,6 +58,46 @@ SkillStatus run_chase(World *w, Motion *out) {
         return SKILL_RUNNING;
     }
     Vec2 target = clamp_to_field(last_ball, w->field_min, w->field_max, CHASE_EDGE_MARGIN_CM);
+    // Bend the path around the opponent and off the walls.
+    // Ball is the target, not an obstacle, so we shall keep it zeroed out.
+    Obstacle obs[OBS_COUNT] = {0}; // zeroed out
+    if (w->opp.valid)
+        obs[OBS_OPP] = (Obstacle){w->opp.pos, OPP_RADIUS_CM, FIELD_OPP_D0_CM, FIELD_OPP_K};
+    for (int i = OBS_WALL_N; i <= OBS_WALL_W; i++) {
+        obs[i].d0 = FIELD_WALL_D0_CM;
+        obs[i].k = FIELD_WALL_K;
+    }
+    Vec2 f = field_at(w, target, obs);
+    // If opponent is blocking the ball, we want to choose one side with more room to go around it to ball...
+    static double side = 0; // 0 = not picked yet, +1 or -1 = the side we picked
+    Vec2 segment = vec2_sub(target, w->self.pos); // vector from us to ball
+    double len = vec2_len(segment);
+    Vec2 pull = vec2_normalize(segment);
+    int blocked = 0;
+    if (w->opp.valid && len > 1e-6) {
+        Vec2 relative = vec2_sub(w->opp.pos, w->self.pos); // opponent relative to us
+        double along = vec2_dot(relative, pull); // how far ahead of us it is
+        double lateral = relative.x * pull.y - relative.y * pull.x; // how far off our line it is
+        double block_reach = BOT_FRONT_CM + OPP_RADIUS_CM + FIELD_OPP_D0_CM;
+        blocked = along > 0 && along < len && along < block_reach && fabs(lateral) < OPP_RADIUS_CM + BOT_HALF_WIDTH_CM;
+    }
+    if (blocked) {
+        Vec2 left = {-pull.y, pull.x};
+        if (side == 0) {
+            // pick the side that points toward the middle of the field
+            Vec2 mid = vec2_scale(vec2_add(w->field_min, w->field_max), 0.5);
+            side = (vec2_dot(left, vec2_sub(mid, w->self.pos)) >= 0) ? 1.0 : -1.0;
+        }
+        // mostly sideways, a little toward the ball, so we arc round it
+        Vec2 go = vec2_add(vec2_scale(left, side), vec2_scale(pull, FIELD_SIDE_FWD));
+        target = vec2_add(w->self.pos, vec2_scale(vec2_normalize(go), FIELD_LOOKAHEAD_CM));
+    } 
+    else {
+        side = 0; // we are cleared, so next time we are blocked we can pick a side again
+        // Normal case: not blocked
+        if (vec2_len(f) > 0.05)
+            target = vec2_add(w->self.pos, vec2_scale(vec2_normalize(f), FIELD_LOOKAHEAD_CM));
+    }
     return skill_chase(w, target, out);
 }
 
