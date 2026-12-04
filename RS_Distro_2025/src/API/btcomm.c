@@ -17,6 +17,8 @@
  * 
  * ********************************************************************************************************************/
 #include "btcomm.h"
+#include <poll.h>  // BT_read_gyro()'s bounded reply wait
+#include <sys/time.h>  // struct timeval for the SO_RCVTIMEO socket timeout below
 					     
 //#define __BT_debug			// Uncomment to trigger printing of BT messages for debug purposes
 
@@ -57,6 +59,22 @@ int BT_open(const char *device_id)
        perror("Connection attempt failed ");
        return(-1);
  }
+ // Found 2026-12-03 on real hardware: every BT_* function here (BT_turn,
+ // BT_all_stop, BT_motor_port_start, etc.) does a raw blocking read() on
+ // this socket with NO timeout and no error check - confirmed via gdb on
+ // a frozen real run, bt_thread_fn was permanently stuck inside
+ // BT_motor_port_start()'s read(), waiting for an EV3 reply that never
+ // arrived. Since this is the ONLY thread allowed to touch the BT socket
+ // (see drive.h's own comment), that one lost reply wedged it forever -
+ // no future command, including a stop, could ever be sent again. A
+ // socket-level receive timeout here covers every read() on this fd at
+ // once, without needing to patch each of the ~15 BT_* functions
+ // individually. 1s is generous versus normal round-trip time (the
+ // drive_get_bt_stats() diagnostic has shown these completing in low
+ // tens of ms) but short enough that bt_thread_fn recovers and keeps
+ // processing the command queue instead of dying on one dropped reply.
+ struct timeval rcv_timeout = { .tv_sec = 1, .tv_usec = 0 };
+ setsockopt(*socket_id, SOL_SOCKET, SO_RCVTIMEO, &rcv_timeout, sizeof(rcv_timeout));
  return 0;
 }
 
@@ -1360,9 +1378,29 @@ int BT_read_gyro(char sensor_port, int reset, int *angle, int *rate){
 #endif
 
  write(*socket_id,&cmd_string[0],cmdlen);
- while(read(*socket_id,&reply[0],1023)==0);       // Wait for a reply!
+ // Was `while(read(*socket_id,&reply[0],1023)==0);` - a plain blocking
+ // read with NO timeout. If no gyro is physically present at this port
+ // the brick never replies and this blocked forever - confirmed live
+ // 2026-12-01 (the one BT thread every other command is now serialized
+ // through got stuck in here, freezing the whole program, not just this
+ // sensor read). Bounded with poll() instead - 300ms is generous for a
+ // normal reply (everything else here is sub-100ms) and short enough
+ // that a genuinely missing/unresponsive sensor fails fast instead of
+ // wedging the one shared BT thread.
+ {
+     struct pollfd pfd = { .fd = *socket_id, .events = POLLIN };
+     int pr = poll(&pfd, 1, 300);
+     if (pr <= 0) {
+         fprintf(stderr, "BT_read_gyro_sensor(): no reply within 300ms (gyro not connected?)\n");
+         return(-1);
+     }
+ }
+ if (read(*socket_id,&reply[0],1023)<=0) {
+     fprintf(stderr, "BT_read_gyro_sensor(): read() failed/closed after poll said ready\n");
+     return(-1);
+ }
  message_id_counter++;
- 
+
  if (reply[4]==0x02){
   ang=*((int *)&reply[5]);
   if (reset>0) ref_angle=ang;

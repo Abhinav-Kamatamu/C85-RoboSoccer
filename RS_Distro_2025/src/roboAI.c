@@ -31,6 +31,7 @@
 #include "roboAI.h"			// <--- Look at this header file!
 #include "logic/mode_penalty.h"
 #include "logic/mode_chase.h"
+#include "logic/ai_config.h"
 #include "logic/mode_soccer.h"
 extern int sx;              // Get access to the image size from the imageCapture module
 extern int sy;
@@ -505,7 +506,7 @@ void id_bot(struct RoboAI *ai, struct blob *blobs)
  
  track_agents(ai,blobs);		// Call the tracking function to find each agent
 
- BT_drive(LEFT_MOTOR, RIGHT_MOTOR, -30);			// Start forward motion to establish heading
+ BT_drive(LEFT_MOTOR, RIGHT_MOTOR, HEADING_DIRECTION * 30);			// Start forward motion to establish heading
                                                 // Will move for a few frames.
   
  if (ai->st.selfID==1&&ai->st.self!=NULL)

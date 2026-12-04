@@ -19,9 +19,6 @@
 
 #define RESEND_S 0.5
 static double g_last_l = -1000, g_last_r = -1000;
-// Roller power last sent. BT_all_stop stops the roller too, so drive_stop
-// sets this back to 0
-static char g_last_roller = 0;
 // Use the open-loop path unless the ROBO_REGULATED
 // environment variable is set to 1
 static int g_use_regulated_speed = -1;
@@ -47,8 +44,6 @@ typedef struct {
     char lpower, rpower;
     int brake;
     int use_regulated; // which BT_* call to issue for THIS command
-    int roller_dirty;  // 1 once a new roller power is waiting to be sent
-    char roller_power; // 0 = stop
 } BTCommand;
 
 static BTCommand g_cmd = {
@@ -87,28 +82,14 @@ void *bt_thread_fn(void *arg) {
     (void)arg;
     while (1) {
         pthread_mutex_lock(&g_cmd.lock);
-        while (!g_cmd.have_cmd && !g_cmd.roller_dirty)
+        while (!g_cmd.have_cmd)
             pthread_cond_wait(&g_cmd.cond, &g_cmd.lock);
-        int have_cmd = g_cmd.have_cmd;
         int is_stop = g_cmd.is_stop;
         char lp = g_cmd.lpower, rp = g_cmd.rpower;
         int brake = g_cmd.brake;
         int use_regulated = g_cmd.use_regulated;
-        int roller_dirty = g_cmd.roller_dirty;
-        char roller_p = g_cmd.roller_power;
         g_cmd.have_cmd = 0;
-        g_cmd.roller_dirty = 0;
         pthread_mutex_unlock(&g_cmd.lock);
-
-        // The roller has its own flag so a wheel command never overwrites it
-        if (roller_dirty) {
-            if (roller_p != 0)
-                BT_motor_port_start(KICK_MOTOR, roller_p);
-            else
-                BT_motor_port_stop(KICK_MOTOR, 0);
-        }
-        if (!have_cmd)
-            continue;
 
         // The actual blocking BT_* call happens with the lock released, so
         // drive_set()/drive_stop() aren't stuck waiting on this.
@@ -116,9 +97,9 @@ void *bt_thread_fn(void *arg) {
         if (is_stop)
             BT_all_stop(brake);
         else if (use_regulated)
-            BT_turn_speed(LEFT_MOTOR, -lp, RIGHT_MOTOR, -rp);
+            BT_turn_speed(LEFT_MOTOR, HEADING_DIRECTION * lp, RIGHT_MOTOR, HEADING_DIRECTION * rp);
         else
-            BT_turn(LEFT_MOTOR, -lp, RIGHT_MOTOR, -rp);
+            BT_turn(LEFT_MOTOR, HEADING_DIRECTION * lp, RIGHT_MOTOR, HEADING_DIRECTION * rp);
         double bt_dt = maintenant() * 1e3 - bt_t0;
         pthread_mutex_lock(&g_cmd.lock);
         g_bt_calls++;
@@ -189,18 +170,6 @@ void drive_set(Motion m, int use_regulated) {
     // w sign convention (w>0 = angle_of(heading) increases = clockwise on
     // screen = physical RIGHT turn. The old mapping turned every command
     // AWAY from its target) and the in-place-spin static friction compensation.
-    // Roller first, only sent when it changes, before the wheel dedupe can return
-    char roller = (char) lround(clampd(m.roller, -100, 100));
-    if (roller != g_last_roller) {
-        g_last_roller = roller;
-        ensure_bt_thread_started();
-        pthread_mutex_lock(&g_cmd.lock);
-        g_cmd.roller_power = roller;
-        g_cmd.roller_dirty = 1;
-        pthread_cond_signal(&g_cmd.cond);
-        pthread_mutex_unlock(&g_cmd.lock);
-    }
-
     double pl, pr;
     drive_shape_power(m, use_regulated, &pl, &pr);
     pl += MOTOR_TRIM_L;
@@ -269,7 +238,6 @@ void drive_get_last_power(double *left, double *right) {
 void drive_stop(int brake) {
     g_last_l = 0;
     g_last_r = 0;
-    g_last_roller = 0;
 
     ensure_bt_thread_started();
     pthread_mutex_lock(&g_cmd.lock);

@@ -86,15 +86,4 @@ SkillStatus skill_mark(const World *w, int reset, Motion *out);
 // 1 if the ball is sitting in our pouch
 int ball_with_us(const World *w);
 
-// Roller power for this frame. Call every frame, it keeps its own timer.
-// Pulls in for ROLLER_ON_S every ROLLER_PERIOD_S while has_ball, else 0.
-double roller_update(double now, int has_ball);
-
-// Roller latch, like an SR flip flop where stop wins. start turns it on, stop
-// turns it off, neither keeps what it was. Call every frame, e.g.
-//   start = ball_with_us(w)
-//   stop  = !w->ball.valid || ball_d > some far distance
-//   out->roller = roller_go(start, stop)
-double roller_go(int start, int stop);
-
 #endif

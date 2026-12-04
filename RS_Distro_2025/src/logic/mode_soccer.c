@@ -65,34 +65,10 @@ static int next_ready(World *w, SkillStatus s, double t) {
 //
 // TODO: edit this to use vector field logic to avoid ball and stage behind it, aligned with the goal.
 static SkillStatus run_attack(World *w, Motion *out) {
+    // TO:DO vector fields implementation for ball as obstacle
+    // SO MANY CASES 
     Vec2 steer_to = w->their_goal;
-    // Tried twice to make S_ATTACK aware of "ball near a wall" and both
-    // attempts were wrong in ways only caught by writing an actual
-    // deterministic test (simulatte/test_wall_push.c) - not something
-    // worth guessing a third time with no real-robot testing left before
-    // the demo. Reverted to the simple version: always aim through the
-    // ball at their_goal. Doesn't solve the wall-fling problem, but it's
-    // the last version that was actually validated, and "unsolved" beats
-    // "confidently wrong" the day of a demo. mode_penalty's
-    // plan_wall_push_staging() already solves this correctly for penalty
-    // mode (it stages to the wall side FIRST, as a discrete step, which
-    // is what a continuous version needs to replicate correctly and
-    // didn't) - worth porting properly after the demo, with time to test.
     if (w->ball.valid) {
-        // Aiming STRIKE_CARROT_CM beyond the ball (toward goal) is fine
-        // from a distance - the difference from aiming at the ball itself
-        // is negligible at range. Close in it's not: if self isn't
-        // already sitting exactly on the ball->goal line (it usually
-        // isn't), aiming past the ball instead of at it steers the final
-        // approach to clip the ball off-centre rather than centre it in
-        // the pouch - with the front prong extending much further than
-        // the back, a small aim error here becomes a much bigger lateral
-        // miss at the actual contact point than at the tracked centroid.
-        // Confirmed in a real log: repeated glancing contacts at a
-        // near-constant self heading, ball deflected at a different,
-        // inconsistent angle each time - a flick, not a capture. Shrink
-        // the carrot to 0 (aim AT the ball) as we close in, so the final
-        // approach centres the hit instead of clipping it.
         double ball_d = vec2_dist(w->self.pos, w->ball.pos);
         double carrot = STRIKE_CARROT_CM;
         if (ball_d < BALL_CAPTURE_DIST_CM)
@@ -100,6 +76,7 @@ static SkillStatus run_attack(World *w, Motion *out) {
         Vec2 line = vec2_normalize(vec2_sub(w->their_goal, w->ball.pos));
         steer_to = vec2_add(w->ball.pos, vec2_scale(line, carrot));
     }
+
     // Bend the path around the opponent and off the walls.
     // Ball is the target, not an obstacle, so we shall keep it zeroed out.
     Obstacle obs[OBS_COUNT] = {0}; // zeroed out
@@ -155,10 +132,6 @@ static SkillStatus run_attack(World *w, Motion *out) {
             out->v *= frac;
         }
     }
-    // Suck until we have ball!!!
-    int start = !ball_with_us(w); // no ball yet, so suck
-    int stop  = ball_with_us(w); // ball is in, stop
-    out->roller = roller_go(start, stop);
     return s;
 }
 
@@ -229,7 +202,7 @@ static int next_lost(World *w, SkillStatus s, double t) {
     }
     if (frames >= READY_FRAMES) {
         frames = 0;
-        return S_READY;
+        return S_ATTACK;
     }
     return S_LOST;
 }
@@ -262,7 +235,8 @@ static int soccer_check_preempt(int state, const World *w, double now) {
 
     // Detect stalls
     static StallDetector stall;
-    int stationary_state = (state == S_READY || state == S_LOST || state == S_UNSTICK);
+    int stationary_state = (state == S_READY || state == S_LOST || state == S_UNSTICK ||
+                            state == S_WALL_RECOVER);
     if (stationary_state)
         stall_reset(&stall);
     int stalled = stall_update(&stall, now, w->self.pos,

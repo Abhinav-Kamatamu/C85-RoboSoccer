@@ -418,38 +418,17 @@ SkillStatus skill_hold(const World *w, Motion *out) {
 int ball_with_us(const World *w) {
     if (!w->self.valid || !w->ball.valid)
         return 0;
-    // close enough, and roughly in front of us
-    double dist = vec2_dist(w->ball.pos, w->self.pos);
-    double err = fabs(rad_to_deg(heading_err_rad(w, w->ball.pos)));
-    return dist <= BALL_WITH_US_DIST_CM && err <= BALL_WITH_US_DEG;
-}
-
-// Roller power for this frame. Polled every frame, never blocks. Pulls in
-// right away when we get the ball, then for ROLLER_ON_S every
-// ROLLER_PERIOD_S while we keep it. Off without the ball.
-double roller_update(double now, int has_ball) {
-    static int have = 0;      // had the ball last frame
-    static double t_on = 0;   // when the current pulse started
-    if (!has_ball) {
-        have = 0;
+    Vec2 h = w->self.heading;
+    Vec2 d = vec2_sub(w->ball.pos, w->self.pos);
+    double fwd = vec2_dot(d, h);
+    double lat = fabs(d.x * h.y - d.y * h.x);
+    double back = BOT_BODY_FRONT_CM;
+    double tip = BOT_FRONT_CM + BALL_RADIUS_CM + POUCH_SLACK_CM;
+    if (fwd < back || fwd > tip)
         return 0;
-    }
-    if (!have || now - t_on >= ROLLER_PERIOD_S) {
-        have = 1;
-        t_on = now;
-    }
-    return (now - t_on < ROLLER_ON_S) ? ROLLER_IN_POWER : 0;
-}
-
-// Roller latch,  stop wins when both are set. See skills.h for how to call it,
-// but in short, we set the static int on using the parameters.
-double roller_go(int start, int stop) {
-    static int on = 0;
-    if (start)
-        on = 1;
-    if (stop)
-        on = 0;
-    return on ? ROLLER_IN_POWER : 0;
+    double half = POUCH_BACK_HALF_CM +
+        (BOT_PRONG_HALF_WIDTH_CM - POUCH_BACK_HALF_CM) * (fwd - back) / (tip - back);
+    return lat <= half;
 }
 
 SkillStatus skill_leave_wall(const World *w, Motion *out, int reset) {

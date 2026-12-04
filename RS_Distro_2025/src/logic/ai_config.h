@@ -9,6 +9,7 @@
 #ifndef ROBOSOCCER_AI_CONFIG_H
 #define ROBOSOCCER_AI_CONFIG_H
 
+#define HEADING_DIRECTION 1 // 1 forward, -1 backward
 // **** hardware ****
 #define WHEEL_TRACK_CM        20.5   // wheel centre to wheel centre, cm
 // Un-geared bench value (0.38) scaled x3 for the 36T:12T gear train. Turn rate
@@ -38,10 +39,11 @@
 #define SPEED_API_TO_DEGPS_GAIN  2.1  // 5.133 bench x3 gear ratio x 12.8/20.5
 
 // Bot footprint relative to the TRACKED POINT (uniform blob centroid).
-#define BOT_FRONT_CM          20.0   // tracked point -> prong tips
-#define BOT_BODY_FRONT_CM     18.0   // tracked point -> front of the full width block
-#define BOT_REAR_CM           12.2   // tracked point -> back of bot
+#define BOT_FRONT_CM          15.0   // tracked point -> prong tips
+#define BOT_BODY_FRONT_CM     13.0   // tracked point -> front of the full width block
+#define BOT_REAR_CM           17.2   // tracked point -> back of bot
 #define BOT_HALF_WIDTH_CM     10.8   // half the body width
+#define BOT_PRONG_HALF_WIDTH_CM 9.25 // half the prong box width
 
 // Enemy size. We shall pick a preset that fits it.
 // Change OPP_SIZE_PRESET to switch, or pass -DOPP_SIZE_PRESET=1 when compiling.
@@ -155,15 +157,15 @@
 #define WALL_CONTACT_CM       3.0
 #define WALL_STALL_S          0.5
 #define WALL_CLEAR_CM         5.0
-#define WALL_RECOVER_V_CMPS   20.0
+#define WALL_RECOVER_V_CMPS   40.0
 // Only drive (fwd/rev) within this many degrees of straight at/away
 // from the wall. Beyond that, turn in place first.
 #define WALL_DRIVE_CONE_DEG   60.0
 #define UNSTICK_STALL_S       1.5
-#define UNSTICK_REVERSE_S     0.4
-#define UNSTICK_TURN_S        0.4
-#define UNSTICK_V_CMPS        -20.0
-#define UNSTICK_W_RADPS       1.5
+#define UNSTICK_REVERSE_S     1.0
+#define UNSTICK_TURN_S        1.0 // May have to change
+#define UNSTICK_V_CMPS        -45.0
+#define UNSTICK_W_RADPS       TURN_PULSE_W_RADPS
 
 // **** control gains (proportional; error -> commanded turn rate) ****
 #define HEADING_TURN_GAIN     2.0   // heading error -> turn rate, while driving
@@ -186,8 +188,8 @@
 #define TURN_STILL_RADPS      0.6    // "stopped turning" threshold before measuring the next pulse
 #define TURN_SETTLE_MAX_S     1.0    // settle timeout even if still turning
 #define LATERAL_TURN_GAIN     0.05
-#define GOTO_V_CMPS           45.0
-#define CARRY_V_CMPS          70.0   // attack speed while the ball is with us
+#define GOTO_V_CMPS           65.0
+#define CARRY_V_CMPS          90.0   // attack speed while the ball is with us
 #define GOTO_SLOWDOWN_CM      10.0
 #define MAX_W_RADPS           4.75
 // "Bruh the ball vanished mid-strike but was already this close" will be deemed a
@@ -267,14 +269,10 @@
 // distance is half the uniform plus that, with a little slack. Held through
 // BALL_WITH_US_HOLD_FRAMES of dropout since the robot can hide the ball.
 #define UNIFORM_LEN_CM           18.0  // front tip to back tip of our uniform, from the notes, recheck
-#define BALL_WITH_US_DIST_CM     (UNIFORM_LEN_CM / 2.0 + 7.2 + 2.0)
 #define BALL_WITH_US_DEG         50.0
 #define BALL_WITH_US_HOLD_FRAMES 6
-// Ball sucker/spitter on KICK_MOTOR. While the ball is with us it pulls in for
-// ROLLER_ON_S every ROLLER_PERIOD_S. I forgot the right sign for roller in.
-#define ROLLER_IN_POWER   60.0
-#define ROLLER_PERIOD_S   5.0
-#define ROLLER_ON_S       1.0
+#define POUCH_BACK_HALF_CM       4.0
+#define POUCH_SLACK_CM           4.0
 // Every wall recovery turn runs at WALL_CARRY_W_RADPS, with or without the
 // ball, so we do not accidentally lose ball
 // On a straight wall it is a one wheel pivot. 
