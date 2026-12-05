@@ -1,0 +1,238 @@
+/***************************************************
+ CSC C85 RoboSoccer - configuration (NewPlan)
+ Lean replacement for the old 1,400-line ai_config.h (still available on the
+ NousSommesLesIdiots branch). Every value here is either a hardware fact, a
+ measurement from the real-robot logs, or an inherited perception tunable.
+***************************************************/
+#ifndef LOGIC_CONFIG_H
+#define LOGIC_CONFIG_H
+
+#include <stdlib.h>
+
+// ---- drive / plant (MEASURED from world.log, 2026-12-03; see .local/new/HANDOFF.md) ----
+#define MOTOR_TRIM_L              0
+#define MOTOR_TRIM_R              0
+#define MAX_POWER                 100
+#define MAX_POWER_STEP_PER_FRAME  25     // open-loop ramp cap per frame
+#define SPIN_TRANSLATE_MAX_POWER  4      // below this |translate| a command is an in-place spin
+#define PLANT_POWER_TO_CMPS       0.5    // LEGACY (unused by drive_shape_power since 2026-12-04: see plantmap.h, the measured V5 map)
+#define PLANT_POWER_TO_RADPS      0.05   // LEGACY (unused, see plantmap.h)
+#define MIN_SPIN_POWER            20.0   // in-place spin dead zone
+#define MIN_MOVE_POWER            25.0   // floor so a command actually moves the bot
+#define MAX_W_RADPS               2.8
+#define SPEED_API_TO_CMPS_GAIN    1.65   // regulated-speed (ROBO_REGULATED=1) mode only
+#define SPEED_API_TO_DEGPS_GAIN   2.1
+
+// ---- swinger (auxiliary motor) ----
+// Same port the old top roller used: MOTOR_C (0x04, API/btcomm.h). Power, swing
+// duration and range are NOT measured yet - use drive_set_aux_motor(SWINGER_PORT, p).
+#define SWINGER_PORT              0x04
+
+// ---- perception ----
+#define BOT_MIN_BLOB_SIZE_PX      2000
+#define BOT_MIN_BLOB_V            0.45   // mean brightness a jersey blob must have (real jerseys 0.62-0.76; our own dark body parts read 0.22-0.26)
+#define MAX_PLAUSIBLE_SPEED_CMPS  150.0
+#define LOST_FRAMES               18     // consecutive missed frames before self counts as lost
+#define HEADING_SIGN_TRUST_CMPS   10.0
+#define HEADING_FLIP_CONFIRM_FRAMES 5
+#define HEADING_DEADBAND_COS      0.259
+#define HEADING_CMD_V_MIN_CMPS    8.0
+#define HEADING_CMD_STEADY_S      0.5    // velocity may only flip the heading sign after the commanded direction has been steady this long (the robot takes 0.3-0.5 s to follow a reversal)
+// Start-of-game prior (user rule, 2026-12-04): at a start we always face INWARD, i.e. the angle between the facing
+// direction and the direction to the board centre is smaller than for the opposite direction: dot(heading, to_centre) > 0.
+// Used ONLY to pick the sign of the first heading (the blob axis is 180-degree ambiguous). Not applied when the axis is
+// nearly sideways to the centre direction (|cos| < MIN_COS) or the robot is close to the centre (direction meaningless).
+#define HEADING_INWARD_MIN_COS    0.17   // ~80 deg
+#define HEADING_INWARD_MIN_DIST_CM 30.0
+#define GYRO_SIGN                 1.0
+
+// ---- field (lab board; override at runtime for another board) ----
+#define DEFAULT_FIELD_W_CM        170.0
+#define DEFAULT_FIELD_H_CM        115.0
+#define DEFAULT_GOAL_WIDTH_CM     40.0
+static inline double field_w_cm(void) {
+    const char *e = getenv("ROBOSOCCER_FIELD_W");
+    return (e && atof(e) > 10.0) ? atof(e) : DEFAULT_FIELD_W_CM;
+}
+static inline double field_h_cm(void) {
+    const char *e = getenv("ROBOSOCCER_FIELD_H");
+    return (e && atof(e) > 10.0) ? atof(e) : DEFAULT_FIELD_H_CM;
+}
+
+// ---- planning geometry / assumptions (PLACEHOLDERS until measured; see .local/new/IDENT_HOWTO.md ruler list) ----
+#define PROTRUSION_DEPTH_CM       4.5    // goal protrusion depth beyond the end wall (user estimate, unmeasured)
+// ---- V5 body geometry (user ruler + photos 2026-12-04; all distances from the WHEEL AXLE midpoint, which is also the pivot point) ----
+#define BOT_FRONT_TIP_CM          13.5   // outrigger-arm tips (user)
+#define BOT_REAR_CM               15.5   // rear of the body (user); the licence plate overhangs a further 2.7 cm at height
+#define BOT_PLATE_OVERHANG_CM     2.7    // licence plate sticks out behind the body (user): in reverse it, not the body, meets the ball first
+#define BOT_FULL_WIDTH_CM         21.6   // widest point (arm tips, user)
+#define BOT_TRACK_CM              14.0   // wheel centre to wheel centre (user; encoders+vision independently gave 14.0)
+#define BOT_COMB_FRONT_CM         7.4    // ball-pushing comb (swinger fingers, 5.7 cm wide, 1 cm off the floor) face ahead of the axle: DERIVED 2026-12-05 from the 10 cm funnel beams (2.5 cm high) running to the arm tips at 13.5 cm / +-10.8 cm
+// Tracked blob (red jersey) vs axle, MEASURED from in-place spins (circle fit, 36 spins: blob circles the pivot at 8.4 cm, pivot 7.85 cm toward the nose, 0.2 cm sideways)
+// and straight drives (blob axis is 2.6 deg off the drive direction in BOTH forward and reverse = a mounting angle): see .local/new/scripts/geom_check.py
+#define BLOB_BEHIND_AXLE_CM       7.85
+#define HEADING_BIAS_RAD          0.0449 // true drive axis = blob axis + this (2.57 deg)
+#define BOT_RADIUS_CM             17.0   // swept circle about the axle: arm-tip corner sqrt(13.5^2 + 10.8^2) = 17.3, rear 15.5
+#define BALL_RADIUS_CM            3.5
+#define OPP_RADIUS_CM             15.0
+#define PLAN_STANDOFF_CM          40.0   // ball centre -> strike pose distance (robot axle behind the ball)
+#define PLAN_STANDOFF_MIN_CM      24.0   // must exceed BALL_R+BOT_R+3 so the strike pose lies outside the ball obstacle
+#define PLAN_V_NOM_CMPS           38.0   // nominal drive speed for time estimates (calibration: ident run A)
+#define PLAN_W_NOM_RADPS          1.5    // nominal turn rate for time estimates (calibration: ident run A)
+#define PLAN_BALL_LAUNCH_CMPS     45.0   // ball speed after our strike = 1.0 x robot speed at contact (ident run P, 30..100 power, ratio 0.95-1.1); equals CTRL_V_STRIKE
+#define PLAN_AIM_SIGMA_RAD        0.17   // ball launch direction scatter with the funnel (ident run P, ~10 deg std, n~13: rough)
+#define PLAN_AIM_SIGMA_REV_RAD    0.25   // reverse strikes (plate clips the ball, no funnel): ASSUMED
+#ifndef UNSTICK_BAND_CM
+#define UNSTICK_BAND_CM 10.0   // ball centre this close to a wall (outside the goal mouth) = pinned: plan a glancing push off the wall
+#endif
+#ifndef UNSTICK_CENTRE_CM
+#define UNSTICK_CENTRE_CM 13.5   // scoop: the robot drives along the wall with its centre line this far from it (arm tips 10.8 cm out + a little)
+#endif
+#ifndef UNSTICK_CARRY_DEG
+#define UNSTICK_CARRY_DEG 38.0   // scoop: after contact curve this far away from the wall (carrying the ball in the funnel) ...
+#endif
+#ifndef UNSTICK_CARRY_CLEAR_CM
+#define UNSTICK_CARRY_CLEAR_CM 30.0   // ... until the ball is this far from every wall, then let it go
+#endif
+#ifndef UNSTICK_CARRY_MAX_S
+#define UNSTICK_CARRY_MAX_S 2.0
+#endif
+#ifndef UNSTICK_V_CMPS
+#define UNSTICK_V_CMPS 32.0   // speed of that push (slow: the robot must not carry on into the wall)
+#endif
+#define UNSTICK_CONTACT_MARGIN_CM 13.0   // axle at contact (16 cm behind the ball) at least this far from every wall: the arms are 10.8 cm out and the robot coasts a few cm
+#define UNSTICK_RESTITUTION       0.58   // ball bounce off a (full-height, flat) wall: run D 2026-12-05, e_n median 0.58, n=52
+#define PLAN_STRIKE_WALL_MARGIN_CM 8.5   // axle may come this close to a wall while striking (safety filter band is wider elsewhere)
+#define PLAN_COMB_REACH_CM        12.0   // the comb meets the ball this far before the axle reaches the strike pose (so run-up = standoff - this)
+#define PLAN_ACCEL_TAU_S          0.15   // speed lag while accelerating from rest (measured 0.06-0.17 s)
+#define PLAN_CMD_DELAY_S          0.12   // command -> motion delay
+#define PLAN_SHORT_COST_PER_CM    0.08   // planner cost (s) per cm a shot is predicted to fall short of the goal line
+#define PLAN_MISS_COST_S          8.0    // planner cost of a shot that misses the mouth, in seconds (placeholder)
+#define PLAN_OPP_SPEED_CMPS       40.0   // worst-case opponent speed; set per opponent before the game (or estimated, see below)
+#define CTRL_OPP_ADAPT            1      // estimate the opponent speed from its observed motion (env ROBO_OPP_ADAPT=0 keeps PLAN_OPP_SPEED_CMPS; ROBO_OPP_SPEED=<n> fixes it)
+#define OPP_SPEED_MIN_CMPS        15.0   // never assume it is slower than this (it can start moving)
+#define OPP_SPEED_MAX_CMPS        45.0
+#define OPP_SPEED_INIT_CMPS       30.0   // before it has been seen moving
+#define OPP_SPEED_DECAY_S         6.0    // the estimate forgets its fastest recent burst with this time constant
+
+// ---- roles / zones / lost ball (PLACEHOLDERS: roll friction + wall bounce come from ident run D) ----
+#define ZONE_S4_MAX               0.12   // normalised distance of the ball from our goal (0 = our end wall, 1 = their end wall)
+#define ZONE_S3_MAX               0.25
+#define ZONE_S2_MAX               0.50
+#define ZONE_S1_MAX               0.70
+#define ZONE_HYST                 0.03
+#define ROLE_MIN_DWELL_S          0.7
+#define ATTACK_QUOTA_S            20.0   // if we have not attacked for this long (and it is safe), force an attack
+#define ROLL_C0_CMPS2             10.15  // ball rolling deceleration: dv/dt = -(c0 + c1*v): run D 2026-12-05 (1229 free-roll samples): 10.15 + 0.083 v (the old placeholder 8 + 0.05 v rolled too far)
+#define ROLL_C1_PER_S             0.083
+#define WALL_RESTITUTION          0.58   // run D 2026-12-05: normal restitution median 0.58 (x-low 0.59 n=29, y-low 0.51 n=15; a few high-side points were unreliable)
+
+// ---- controllers (PLACEHOLDERS: set from ident runs A/C: min continuous spin, delay, coast) ----
+#ifndef CTRL_K_HEAD
+#define CTRL_K_HEAD 2.2    // rad/s of turn rate per rad of heading error
+#endif
+#ifndef CTRL_W_MAX
+#define CTRL_W_MAX 2.5
+#endif
+#ifndef CTRL_W_FLOOR
+#define CTRL_W_FLOOR 0.9    // smallest turn rate we command while turning (drive layer floors tiny commands to MIN_MOVE_POWER anyway)
+#endif
+#ifndef CTRL_ALIGN_TOL_RAD
+#define CTRL_ALIGN_TOL_RAD 0.12   // ~7 deg: "aligned"
+#endif
+#define CTRL_PIVOT_ERR_RAD        0.55   // above this heading error: stop and pivot instead of arcing
+#define CTRL_V_TRANSIT            42.0
+#define CTRL_V_STRIKE             50.0
+#define CTRL_ALIGN_SKIP_RAD       0.0    // arriving at the strike pose within this heading error of the push direction skips the stop-and-pivot (0 = always pivot)
+#define CTRL_CARRY                0      // keep pushing the ball along the shot line after contact (see soccer.c); env ROBO_CARRY=0/1 overrides
+#define CTRL_CARRY_DETACH_CM      30.0   // ball this far ahead of the axle = it has left the comb
+#define CTRL_CARRY_STOP_CM        34.0   // brake when the axle is this close to their goal line (never enter the goal protrusion)
+#define CTRL_CARRY_MAX_S          2.5
+#define CTRL_CURVE                0      // smooth curved approach (soccer.c new_plan/path_carrot); env ROBO_CURVE=0/1 overrides
+#define CTRL_V_CURVE              40.0   // approach speed on the curve
+#define CTRL_CURVE_SAMPLES        8      // points sampled on the final Hermite curve
+#define CTRL_CURVE_TANGENT_K      1.0    // Hermite tangent length as a multiple of the segment length
+#define CTRL_CURVE_MAX_TURN_RAD   1.75   // use the curve only if the last segment is within ~100 deg of the shot direction (else it would loop)
+#define CTRL_CURVE_LOOK_MIN_CM    14.0   // carrot look-ahead (speed dependent)
+#define CTRL_CURVE_LOOK_MAX_CM    30.0
+#define CTRL_CURVE_PIVOT_RAD      0.9    // turn in place only above this heading error while following the curve
+#define CTRL_CURVE_EXT_CM         30.0   // carrot path is extended this far beyond the strike pose along the shot line (env ROBO_CURVE_EXT)
+#define CTRL_CURVE_ARRIVE_CM      8.0    // path length left at which the strike/align decision is made
+#define CTRL_CURVE_ALIGN_RAD      0.20   // strike without stopping if within this heading error (11 deg) of the push direction...
+#define CTRL_CURVE_LAT_CM         4.0    // ...and this far off the shot line
+#define CTRL_FIELD                0      // vector-field approach (soccer.c field_heading); env ROBO_FIELD=0/1 overrides
+#define CTRL_FIELD_ORBIT_CM       36.0   // orbit radius around the ball (ball + robot sweep + margin)
+#define CTRL_FIELD_ORBIT_V        32.0   // speed while orbiting
+#define CTRL_FIELD_SECTOR_RAD     0.9    // behind-sector half-angle (~52 deg) inside which the robot follows the shot line
+#define CTRL_FIELD_FAR_CM         70.0   // farther than this with a clear straight line to the standoff pose: head straight there
+#define CTRL_FIELD_ALIGN_RAD      0.12   // on the shot line + this aligned -> start the strike without stopping
+#define CTRL_FIELD_LAT_CM         3.0
+#define CTRL_FIELD_OPP_CLEAR_CM   75.0   // opponent this near the ball: use the planned (obstacle-aware) path instead
+#define CTRL_ARRIVE_CM            6.0
+#define CTRL_STRIKE_TIMEOUT_S     2.8
+#define CTRL_FOLLOW_S             0.35
+
+// ---- logging ----
+#ifndef ENABLE_FRAME_LOG
+#define ENABLE_FRAME_LOG          1
+#endif
+
+
+#ifndef CTRL_PRED_COAST_S
+#define CTRL_PRED_COAST_S         0.0    // D term: steer from the heading the robot would STOP at (predicted heading + turn rate x this); the spin coasts ~tau after a stop command (6 deg at 0.9 rad/s). env ROBO_COAST_S overrides
+#endif
+#define CTRL_PREDICT              1      // steer from the pose predicted one command-delay ahead (soccer.c); env ROBO_PREDICT=0/1 overrides
+
+// ---- receding-horizon approach controller (mpc.c): env ROBO_MPC=0/1 overrides CTRL_MPC ----
+#define CTRL_MPC                  0
+#define MPC_HORIZON_STEPS_NOTE   0   // (horizon = MPC_STEPS * MPC_DT = 6 s, see mpc.c)
+#define MPC_TAU_S                 0.12   // speed / turn-rate lag used in the rollouts (ident: 0.06 slow .. 0.17 fast)
+#define MPC_MEAS_GAIN             0.12   // per-frame pull of the modelled speed / turn rate toward the measured one
+#define MPC_READY_LAT_CM          3.0    // "strike-ready": this close to the shot line...
+#define MPC_READY_HEAD_RAD        0.12   // ...heading within this of the push direction...
+#define MPC_READY_NEAR_CM         4.0    // ...no closer to the ball than (standoff - this) (never inside the ball circle, 24 cm)...
+#define MPC_READY_FAR_EXTRA_CM    15.0   // ...and at most (standoff + this) behind it...
+#define MPC_READY_V_CMPS          22.0   // ...and already moving at least this fast
+#define MPC_DUBINS_R_CM           20.0   // turning radius assumed by the cost-to-go (speed 38 / turn rate 1.9)
+#define MPC_PEN_BALL              6.0    // rollout penalties, in seconds-equivalent per step per 10 cm of intrusion (soft ramps) ...
+#define MPC_PEN_BALL_HARD         6.0    // ...plus this per step when really touching (ball/opponent body, wall)
+#define MPC_BALL_HARD_CM          19.0   // axle-to-ball distance below which the body touches the ball
+#define MPC_PEN_OPP               1.5
+#define MPC_PEN_WALL              2.0
+#define MPC_WALL_MARGIN_CM        12.0   // = the safety filter band in soccer.c (a wall closer than this stops forward motion toward it)
+#define MPC_FILTER_BAND_CM        12.0
+#define MPC_COMMIT_S              0.4    // bonus (s) for keeping the previous best command pair
+#define MPC_FLIP_S                0.6    // extra cost for reversing the turn direction frame to frame
+#define MPC_REV_S                 0.5    // extra cost for starting a reverse manoeuvre (it is for backing out, not for turning round)
+#define MPC_POLICY_BONUS_S        0.2    // bonus (s) for simply following the base policy
+#define MPC_SWITCH_CM             14.0   // base policy: switch to the next waypoint this close to it
+#define MPC_MERGE_GAIN            0.8    // base policy: look-ahead along the shot line per cm of lateral error
+#define MPC_PIVOT_RAD             1.0    // base policy: turn on the spot only above this heading error
+#define MPC_CARROT_CM             20.0   // base policy: carrot distance along the Dubins path
+#define MPC_CHATTER_S             0.25   // cost of changing the command (anti-chatter)
+
+
+// ---- alpha-beta velocity filter for the ball and the opponent (abfilter.h): the vision velocity is a 1-frame difference (stationary ball reads median 5-7, p90 12-15, max 57-109 cm/s) ----
+#define CTRL_ABFILTER             1      // env ROBO_ABFILTER=0/1
+#ifndef AB_ALPHA
+#define AB_ALPHA                  0.50   // position gain while the target moves smoothly
+#endif
+#ifndef AB_BETA
+#define AB_BETA                   0.12   // velocity gain (per-frame, scaled by dt*30)
+#endif
+#ifndef AB_ALPHA_MAN
+#define AB_ALPHA_MAN              1.00   // gains used when the innovation is big (a strike, a bounce: the velocity just changed)
+#endif
+#ifndef AB_BETA_MAN
+#define AB_BETA_MAN               0.90
+#endif
+#ifndef AB_GATE_LO_CM
+#define AB_GATE_LO_CM             0.4    // innovation below this: steady gains; above AB_GATE_HI_CM: maneuver gains; linear in between
+#endif
+#ifndef AB_GATE_HI_CM
+#define AB_GATE_HI_CM             1.2
+#endif
+#define AB_JUMP_CM                12.0   // innovation above this is a glitch (ignored) unless the next frame confirms it (then it is a teleport / hand-placed ball: restart)
+#define AB_GAP_S                  0.5    // not seen for this long: restart the filter
+
+#endif

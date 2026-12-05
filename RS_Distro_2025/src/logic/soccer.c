@@ -1,0 +1,529 @@
+#include "soccer.h"
+#include "config.h"
+#include "vec2.h"
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+
+static double env_d(const char *name, double dflt);
+static double align_tol(void);
+static double wrap(double a) { while (a > M_PI) a -= 2 * M_PI; while (a < -M_PI) a += 2 * M_PI; return a; }
+static double dist(Vec2 a, Vec2 b) { return hypot(a.x - b.x, a.y - b.y); }
+static double clampd2(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+void brain_init(Brain *b) {
+    memset(b, 0, sizeof *b);
+    role_init(&b->role); ballmem_init(&b->mem);
+    b->gear = 1; b->opp_speed = PLAN_OPP_SPEED_CMPS; b->opp_vmax = OPP_SPEED_INIT_CMPS; b->last_self_t = -1;
+    b->kv = 1.0; b->kw = 1.0; b->adapt_on = 0;   // online gain adaptation is OFF by default since 2026-12-04: the measured plant is good to ~15 % and on the real robot the adaptation ran to its floor (ROBO_ADAPT=1 enables)
+}
+
+// turn to heading error e (rad, + = heading angle must increase): bang-bang-ish P with a minimum rate; zero inside the tolerance
+static Motion pivot(double e, double tol) {
+    Motion m = {0, 0};
+    if (fabs(e) <= tol) return m;
+    double w = CTRL_K_HEAD * e;
+    double mag = clampd2(fabs(w), CTRL_W_FLOOR, CTRL_W_MAX);
+    m.w = e > 0 ? mag : -mag;
+    return m;
+}
+
+// drive toward a point; gear = +1 forward, -1 reverse (the rear leads), 0 = choose by heading error (with hysteresis, *gear_state keeps it)
+static Motion steer_to_point(Vec2 pos, double psi, Vec2 target, int *gear_state, int lock_gear, double v_max, double stop_r, int *arrived) {
+    Motion m = {0, 0}; double d = dist(pos, target);
+    if (arrived) *arrived = d < stop_r;
+    if (d < stop_r) return m;
+    double th = atan2(target.y - pos.y, target.x - pos.x);
+    double ef = wrap(th - psi), er = wrap(th + M_PI - psi);
+    if (lock_gear) *gear_state = lock_gear;
+    else if (*gear_state >= 0 && fabs(er) < fabs(ef) - 0.35) *gear_state = -1;
+    else if (*gear_state < 0 && fabs(ef) < fabs(er) - 0.35) *gear_state = 1;
+    double e = *gear_state > 0 ? ef : er;
+    if (fabs(e) > CTRL_PIVOT_ERR_RAD) return pivot(e, align_tol());
+    double slow = clampd2(d / 25.0, 0.35, 1.0);                         // ease off near the target
+    double c = cos(e); c = c < 0 ? 0 : c;
+    m.v = *gear_state * v_max * slow * c * c;
+    m.w = clampd2(CTRL_K_HEAD * e, -CTRL_W_MAX, CTRL_W_MAX);
+    if (fabs(m.v) < 1.0 && fabs(e) <= align_tol()) m.w = 0;
+    return m;
+}
+
+
+// drive to `target` around the opponent (and optionally the ball) via the visibility-graph path; straight line if no path exists
+static Motion go_around(Brain *b, const Field *f, const World *w, Vec2 self, double psi, Vec2 target, Vec2 ball, int avoid_ball, double stop_r, int *arrived, Vec2 *dbg_t) {
+    PlanCircle oc[2]; int no = 0;
+    if (avoid_ball) oc[no++] = (PlanCircle){ball, BALL_RADIUS_CM + BOT_RADIUS_CM + 3.0};
+    if (w->opp.valid) oc[no++] = (PlanCircle){w->opp.pos, OPP_RADIUS_CM + BOT_RADIUS_CM + 3.0};
+    Vec2 wp[PLAN_MAX_WP]; double plen; int nw = plan_path(f, self, target, oc, no, 12.0, wp, PLAN_MAX_WP, &plen);
+    Vec2 tgt = nw > 0 ? wp[0] : target; int last = (nw <= 1);
+    if (dbg_t) *dbg_t = tgt;
+    int arr = 0; int g = b->gear;
+    Motion m = steer_to_point(self, psi, tgt, &g, 0, CTRL_V_TRANSIT, last ? stop_r : 3.0, &arr); b->gear = g;
+    if (arrived) *arrived = arr && last;
+    return m;
+}
+
+
+// ---- online gain adaptation -------------------------------------------------------------------------------------------------------------
+// Achieved speed / turn rate (central differences over the last 5 frames) are regressed on the lag-filtered physical command (first-order lag, ADAPT_TAU_S, which
+// also stands in for the transport delay), through the origin, with exponential forgetting and a prior at k = 1. Only clean frames count: nothing pushing on us, the
+// command is big enough to measure, and (for speed) not mid-pivot / (for turn rate) not driving fast. kv, kw then scale every command (divide), clamped.
+#define ADAPT_TAU_S 0.4
+#define ADAPT_FORGET_S 8.0
+#define K_MIN 0.6      // tightened 2026-12-04 (was 0.4..2.5): a reflex/phantom drove kv to the 0.4 floor in a real run and every command became 2.5x; the measured plant (plantmap.h) is good to ~15 %
+#define K_MAX 1.7
+static void adapt_step(Brain *b, double now, int clean, Vec2 pos, double psi, Motion cmd) {
+    if (!b->adapt_on) return;
+    // history of (t, pos, unwrapped psi) for central differences
+    if (b->h_n > 0 && now - b->h_last_t > 0.25) b->h_n = 0;                 // gap (self lost): restart
+    double dtf = b->h_n > 0 ? now - b->h_last_t : 0.0; b->h_last_t = now;
+    double psi_u = psi;
+    if (b->h_n > 0) { double prev = b->h_psi[b->h_n - 1 < 4 ? b->h_n - 1 : 4]; psi_u = prev + wrap(psi - prev); }
+    if (b->h_n < 5) { b->h_t[b->h_n] = now; b->h_p[b->h_n] = pos; b->h_psi[b->h_n] = psi_u; b->h_n++; }
+    else { for (int i = 0; i < 4; i++) { b->h_t[i] = b->h_t[i + 1]; b->h_p[i] = b->h_p[i + 1]; b->h_psi[i] = b->h_psi[i + 1]; } b->h_t[4] = now; b->h_p[4] = pos; b->h_psi[4] = psi_u; }
+    // filtered command
+    double a = dtf > 0 ? 1.0 - exp(-dtf / ADAPT_TAU_S) : 1.0;
+    b->v_f += a * (cmd.v - b->v_f); b->w_f += a * (cmd.w - b->w_f);
+    if (b->h_n < 5 || !clean) return;
+    double dt = b->h_t[4] - b->h_t[0]; if (dt < 0.08 || dt > 0.25) return;
+    double v_act = ((b->h_p[4].x - b->h_p[0].x) * cos(psi) + (b->h_p[4].y - b->h_p[0].y) * sin(psi)) / dt;
+    double w_act = (b->h_psi[4] - b->h_psi[0]) / dt;
+    double lam = exp(-dtf / ADAPT_FORGET_S);
+    b->S_vv *= lam; b->S_va *= lam; b->S_ww *= lam; b->S_wa *= lam;
+    if (fabs(b->v_f) > 8.0 && fabs(b->w_f) < 0.6) { b->S_vv += b->v_f * b->v_f; b->S_va += b->v_f * v_act; }
+    if (fabs(b->w_f) > 0.5 && fabs(b->v_f) < 6.0) { b->S_ww += b->w_f * b->w_f; b->S_wa += b->w_f * w_act; }
+    const double P_V = 3000.0, P_W = 12.0;                                   // prior weight ~ a few seconds of data at nominal commands
+    b->kv = clampd2((P_V + b->S_va) / (P_V + b->S_vv), K_MIN, K_MAX);
+    b->kw = clampd2((P_W + b->S_wa) / (P_W + b->S_ww), K_MIN, K_MAX);
+}
+
+static double seg_clear(Vec2 a, Vec2 bb, Vec2 c) {   // distance from point c to segment a-bb
+    Vec2 ab = {bb.x - a.x, bb.y - a.y}; double L2 = ab.x * ab.x + ab.y * ab.y; double t = L2 > 1e-9 ? ((c.x - a.x) * ab.x + (c.y - a.y) * ab.y) / L2 : 0; t = t < 0 ? 0 : (t > 1 ? 1 : t);
+    return hypot(c.x - (a.x + t * ab.x), c.y - (a.y + t * ab.y));
+}
+// field-test overrides for the curved approach (env): ROBO_VCURVE = approach speed on the curve (cm/s), ROBO_CURVE_K = Hermite tangent length multiplier (bigger = longer straight final stretch)
+static double env_d(const char *name, double dflt) { const char *e = getenv(name); return (e && atof(e) > 0) ? atof(e) : dflt; }
+static double align_tol(void) { static double t = -1; if (t < 0) t = env_d("ROBO_ALIGN_TOL", CTRL_ALIGN_TOL_RAD); return t; }   // field-test override: how close (rad) the heading must be before a pivot is "done"
+static int curve_enabled(void) { static int c = -1; if (c < 0) { const char *e = getenv("ROBO_CURVE"); c = e ? (e[0] != '0') : CTRL_CURVE; } return c; }
+static void new_plan(Brain *b, const PlanIn *pin, Plan np, int ok, double now) {
+    b->have_plan = ok; b->plan = np; b->plan_ball = pin->ball_pos; b->plan_cost = np.cost; b->plan_t = now;
+    b->wp_i = 0; b->gear = 1; b->phase = PH_TRANSIT; b->phase_t = now; b->align_ok = 0; b->contact = 0;
+    // Smooth approach path: self -> planned waypoints -> GATE (a point on the shot line CURVE_GATE_CM behind the strike pose) -> strike pose. Following it with a leading carrot rounds the corners and
+    // arrives on the shot line already moving and aligned, instead of stopping at the pose and pivoting.
+    b->npath = 0; b->seg = 0; b->curve_ok = 0; b->orb_sign = 0;
+    if (ok && curve_enabled() && !np.reverse && np.kind == PLAN_DIRECT && np.nwp >= 1) {
+        b->path[b->npath++] = pin->self_pos;
+        for (int i = 0; i < np.nwp - 1; i++) b->path[b->npath++] = np.wp[i];
+        Vec2 S = np.wp[np.nwp - 1], u = np.push_dir, prev = b->path[b->npath - 1];
+        // Last segment as a cubic Hermite curve prev -> S ending TANGENT to the shot direction u: the robot arrives on the shot line already pointing along it (no stop-and-pivot), from whichever side the path came.
+        double L = hypot(S.x - prev.x, S.y - prev.y); Vec2 dir = {L > 1e-9 ? (S.x - prev.x) / L : 1.0, L > 1e-9 ? (S.y - prev.y) / L : 0.0};
+        double turn = acos(clampd2(dir.x * u.x + dir.y * u.y, -1.0, 1.0));
+        if (L > 15.0 && turn < CTRL_CURVE_MAX_TURN_RAD) {
+            Vec2 smp[CTRL_CURVE_SAMPLES]; int ok_s = 1; double clr = BALL_RADIUS_CM + BOT_RADIUS_CM + 3.0, oclr = OPP_RADIUS_CM + BOT_RADIUS_CM + 3.0;
+            double k = env_d("ROBO_CURVE_K", CTRL_CURVE_TANGENT_K);
+            for (int q = 1; q <= CTRL_CURVE_SAMPLES; q++) {
+                double t = (double)q / CTRL_CURVE_SAMPLES, t2 = t * t, t3 = t2 * t, h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + t, h01 = -2 * t3 + 3 * t2, h11 = t3 - t2;
+                Vec2 P = {h00 * prev.x + h10 * k * L * dir.x + h01 * S.x + h11 * k * L * u.x, h00 * prev.y + h10 * k * L * dir.y + h01 * S.y + h11 * k * L * u.y};
+                if (hypot(P.x - pin->ball_pos.x, P.y - pin->ball_pos.y) < clr || !field_robot_ok(&pin->f, P, 9.0) || (pin->opp_valid && hypot(P.x - pin->opp_pos.x, P.y - pin->opp_pos.y) < oclr)) { ok_s = 0; break; }
+                smp[q - 1] = P;
+            }
+            if (ok_s) { for (int q = 0; q < CTRL_CURVE_SAMPLES - 1; q++) b->path[b->npath++] = smp[q]; }
+        }
+        b->path[b->npath++] = S; b->curve_ok = 1; b->path_ext = 0;
+        { double ext = env_d("ROBO_CURVE_EXT", CTRL_CURVE_EXT_CM);   // virtual extension of the path beyond the strike pose along the shot line: with the carrot ahead on it, the robot keeps converging ONTO the line and arrives pointing along it
+          if (ext > 0 && b->npath < PLAN_MAX_WP + 12) { b->path[b->npath++] = (Vec2){S.x + u.x * ext, S.y + u.y * ext}; b->path_ext = ext; } }
+    }
+}
+// carrot point on the polyline: project pos onto the current segment (advancing segments), then walk `ld` cm further along the path. *remaining = path length left from the projection to the end.
+static Vec2 path_carrot(Brain *b, Vec2 pos, double ld, double *remaining) {
+    int n = b->npath;
+    for (;;) {
+        Vec2 a = b->path[b->seg], c = b->path[b->seg + 1]; Vec2 ac = {c.x - a.x, c.y - a.y}; double L2 = ac.x * ac.x + ac.y * ac.y;
+        double t = L2 > 1e-9 ? ((pos.x - a.x) * ac.x + (pos.y - a.y) * ac.y) / L2 : 1.0;
+        if (t >= 1.0 && b->seg < n - 2) { b->seg++; continue; }
+        if (t < 0) t = 0; if (t > 1) t = 1;
+        Vec2 q = {a.x + t * ac.x, a.y + t * ac.y}; double rem = hypot(c.x - q.x, c.y - q.y);
+        for (int k = b->seg + 1; k < n - 1; k++) rem += hypot(b->path[k + 1].x - b->path[k].x, b->path[k + 1].y - b->path[k].y);
+        if (remaining) *remaining = rem;
+        double left = ld; Vec2 cur = q;
+        for (int k = b->seg + 1; k < n; k++) {
+            double sl = hypot(b->path[k].x - cur.x, b->path[k].y - cur.y);
+            if (sl >= left && sl > 1e-9) { return (Vec2){cur.x + (b->path[k].x - cur.x) * left / sl, cur.y + (b->path[k].y - cur.y) * left / sl}; }
+            left -= sl; cur = b->path[k];
+        }
+        return b->path[n - 1];
+    }
+}
+// ---- vector field (univector-style) approach to the ball -----------------------------------------------------------------------------------------
+// Desired heading at every position, in the frame of the ball and the shot direction u:
+//   * BEHIND sector (the robot is within ~50 deg of the point directly behind the ball, on the correct side): follow the shot line - head for a point a look-ahead further along the line, so the
+//     robot merges onto it smoothly (Stanley / pure-pursuit behaviour) and arrives pointing along u.
+//   * elsewhere (beside or in front of the ball): ORBIT the ball at radius R_orb in the direction that reaches "behind" the shortest way (latched, so it never flip-flops), with a radial term that
+//     holds the radius. No stopping, no pivot-in-place: the robot keeps translating while it turns.
+//   * far from the ball with a clear straight line to the standoff pose: head straight for it.
+// Returns the desired heading; *done = 1 once the robot is on the shot line, aligned and at/inside the standoff distance (the strike can start without stopping).
+static int orbit_feasible(const Field *f, Vec2 ball, double a0, int sign, double sweep, double R) {   // does the orbit arc stay inside the robot-playable box?
+    for (double q = 0; q <= sweep + 1e-9; q += 0.2) { double a = a0 + sign * q; Vec2 P = {ball.x + R * cos(a), ball.y + R * sin(a)}; if (!field_robot_ok(f, P, 11.0)) return 0; }
+    return 1;
+}
+static double field_heading(Brain *b, const Field *f, Vec2 pos, double psi, Vec2 ball, Vec2 u, int *done, int *orbiting, int *infeasible) {
+    Vec2 r = {pos.x - ball.x, pos.y - ball.y}; double rho = hypot(r.x, r.y), alpha = atan2(r.y, r.x), th_u = atan2(u.y, u.x);
+    double th_behind = wrap(th_u + M_PI), D = wrap(th_behind - alpha);
+    double s = r.x * u.x + r.y * u.y, e = r.x * (-u.y) + r.y * u.x;            // along-line (negative = behind) and signed lateral offset
+    double R_orb = CTRL_FIELD_ORBIT_CM, Sd = PLAN_STANDOFF_CM;
+    *done = 0; *orbiting = 0; *infeasible = 0;
+    if (b->orb_sign == 0) {   // choose the orbit direction: the shorter way round if its arc fits inside the board, else the other way, else give up (the caller uses the planned path)
+        double Dp = D >= 0 ? D : D + 2 * M_PI, Dn = 2 * M_PI - Dp; int pref = Dp <= Dn ? 1 : -1;
+        double sw_pref = pref == 1 ? Dp : Dn, sw_oth = pref == 1 ? Dn : Dp;
+        if (orbit_feasible(f, ball, alpha, pref, sw_pref, R_orb)) b->orb_sign = pref;
+        else if (orbit_feasible(f, ball, alpha, -pref, sw_oth, R_orb)) b->orb_sign = -pref;
+        else { b->orb_sign = pref; *infeasible = 1; }
+    }
+    // the shot line corridor: behind the ball (s < -12) and within the sector
+    if (fabs(D) < CTRL_FIELD_SECTOR_RAD && s < -12.0) {
+        double Lh = clampd2(0.5 * fabs(e) + 16.0, 16.0, 34.0);
+        double sq = s + Lh; if (sq > -8.0) sq = -8.0;                          // never aim past the ball
+        Vec2 q = {ball.x + u.x * sq, ball.y + u.y * sq};
+        double th = atan2(q.y - pos.y, q.x - pos.x);
+        if (fabs(e) < CTRL_FIELD_LAT_CM && fabs(wrap(th_u - psi)) < CTRL_FIELD_ALIGN_RAD && rho <= Sd + 14.0) *done = 1;
+        b->orb_sign = D >= 0 ? 1 : -1;                                          // re-latch inside the sector
+        return th;
+    }
+    // far away and the straight line to the standoff pose clears the ball: go straight there
+    Vec2 S = {ball.x - u.x * Sd, ball.y - u.y * Sd};
+    double clr = BALL_RADIUS_CM + BOT_RADIUS_CM + 3.0;
+    if (rho > CTRL_FIELD_FAR_CM && seg_clear(pos, S, ball) > clr) return atan2(S.y - pos.y, S.x - pos.x);
+    // orbit
+    { double Dp = D >= 0 ? D : D + 2 * M_PI, Dn = 2 * M_PI - Dp; if (!orbit_feasible(f, ball, alpha, b->orb_sign, b->orb_sign == 1 ? Dp : Dn, R_orb)) { *infeasible = 1; } }
+    *orbiting = 1;
+    double psi_r = clampd2(1.4 * (R_orb - rho) / R_orb, -1.0, 1.0) * (M_PI / 3.0);
+    return alpha + b->orb_sign * (M_PI / 2.0 - psi_r);
+}
+// like steer_to_point but for a moving carrot: no slow-down by distance, a bigger turn-in-place threshold (arcs are efficient: yaw per power is 1.5x higher while driving)
+static Motion steer_curve(Vec2 pos, double psi, Vec2 carrot, double vmax, double pivot_rad) {
+    Motion m = {0, 0}; double th = atan2(carrot.y - pos.y, carrot.x - pos.x), e = wrap(th - psi);
+    if (fabs(e) > pivot_rad) return pivot(e, align_tol());
+    double c = cos(e); c = c < 0 ? 0 : c;
+    m.v = vmax * c * c; if (m.v < 12.0) m.v = 12.0;       // never crawl while arcing (the minimum drive power would stall at lower values anyway)
+    m.w = clampd2(CTRL_K_HEAD * e, -CTRL_W_MAX, CTRL_W_MAX);
+    return m;
+}
+
+// ---- ball-clear filter: a motion that is NOT meant to touch the ball must not sweep the robot's body into it ----
+// Body footprint (robot frame, x forward from the axle): the hull of the arm tips (13.5, +-10.8) and the rear (-15.5, +-10.8). Over the next 0.5 s the commanded motion is rolled out (first-order lag)
+// and the ball is rolled with its measured velocity and the rolling deceleration; if the body would get closer to the ball than ball-radius + a margin than it is NOW, the offending part of the command
+// is removed (rotation first, then translation). Not applied in the strike phase or while the fallback is deliberately pushing. Only motions that bring the body closer are touched, so a robot
+// beside the ball can always move away from it. env ROBO_BALLCLEAR=0 switches it off.
+static double rect_dist(double f, double l) {   // distance from (f, l) to the body rectangle
+    double dx = f < -15.5 ? -15.5 - f : (f > 13.5 ? f - 13.5 : 0.0), dy = fabs(l) > 10.8 ? fabs(l) - 10.8 : 0.0; return hypot(dx, dy);
+}
+static double body_ball_dist(Vec2 p, double th, Vec2 ball) {
+    double dx = ball.x - p.x, dy = ball.y - p.y; return rect_dist(dx * cos(th) + dy * sin(th), -dx * sin(th) + dy * cos(th));
+}
+static Motion ball_clear(Vec2 self, double psi, Vec2 ball, Vec2 bvel, Motion m) {
+    double sp = hypot(bvel.x, bvel.y), now_d = body_ball_dist(self, psi, ball), lim = BALL_RADIUS_CM + 0.5;
+    Motion tests[3] = {m, {m.v, 0.0}, {0.0, m.w}};   // as commanded, without rotation, without translation
+    for (int k = 0; k < 3; k++) {
+        if (k > 0 && ((k == 1 && fabs(m.w) < 1e-6) || (k == 2 && fabs(m.v) < 1e-6))) continue;
+        if (k > 0 && fabs(tests[k].v) < 1.0 && fabs(tests[k].w) < 0.05) continue;   // "do nothing" is not an answer: it would freeze the robot beside the ball; back away instead
+        double x = self.x, y = self.y, th = psi, worst = 1e9;
+        for (int i = 1; i <= 10; i++) {
+            double t = 0.05 * i, lag = 1.0 - exp(-0.05 / 0.12), vv = tests[k].v * (1.0 - exp(-t / 0.12)), ww = tests[k].w * (1.0 - exp(-t / 0.12)); (void)lag;
+            th += ww * 0.05; x += vv * cos(th) * 0.05; y += vv * sin(th) * 0.05;
+            double tb = fmin(t, sp / ROLL_C0_CMPS2), frac = sp > 1e-6 ? (tb - 0.5 * ROLL_C0_CMPS2 * tb * tb / sp) : 0.0;
+            Vec2 bp = {ball.x + bvel.x * frac, ball.y + bvel.y * frac};
+            double d = body_ball_dist((Vec2){x, y}, th, bp); if (d < worst) worst = d;
+        }
+        if (worst >= lim || worst >= now_d - 0.3) return tests[k];   // this version stays clear of the ball (or does not bring the body closer than it already is)
+    }
+    // nothing stays clear: back away from the ball first (reverse if it is ahead, forward if it is behind), the wanted motion becomes possible a moment later
+    { double f = (ball.x - self.x) * cos(psi) + (ball.y - self.y) * sin(psi); return (Motion){f >= 0 ? -25.0 : 25.0, 0.0}; }
+}
+
+void brain_step(Brain *b, const World *w, Motion *out, BrainDbg *dbg) {
+    Motion m = {0, 0}; BrainDbg d; memset(&d, 0, sizeof d);
+    double now = w->now;
+    Field f = field_from_world(w);
+
+    // ---- self lost: hold the last command briefly, then stop (cannot steer without a pose) ----
+    if (w->self.valid) b->last_self_t = now;
+    if (!w->self.valid) {
+        double lost = b->last_self_t >= 0 ? now - b->last_self_t : 0.0;
+        if (b->last_self_t >= 0 && lost < 0.3) m = b->last_motion;
+        else if (b->have_last_pose && lost < 8.0 && field_wall_dist(&f, b->last_pos) < 25.0) {
+            // Lost near the board edge (real log: the jersey half off the rectified image at the boundary = invisible for up to 20 s, and the brain just stood still).
+            // Blind recovery: creep toward the board centre (forward or reverse, whichever the last known heading says is inward) 1.2 s on / 0.8 s off until it is seen again.
+            double ph = fmod(lost - 0.3, 2.0);
+            if (ph < 1.2) {
+                double toward = cos(b->last_psi) * (0.5 * (f.min.x + f.max.x) - b->last_pos.x) + sin(b->last_psi) * (f.mid_y - b->last_pos.y);
+                m.v = toward >= 0 ? 18.0 : -18.0;
+            }
+            d.recovering = 1;
+        }
+        *out = m; if (dbg) *dbg = d; return;
+    }
+    // Pose correction (measured, config.h): the tracked blob sits BLOB_BEHIND_AXLE_CM behind the axle (the pivot, and the point the planner reasons about) and its axis is HEADING_BIAS_RAD
+    // off the drive direction. env ROBO_NOPOSECORR=1 disables (A/B on the robot).
+    double psi = atan2(w->self.heading.y, w->self.heading.x);
+    if (vec2_len(w->self.heading) < 1e-6) psi = 0;
+    static int pc = -1; if (pc < 0) { const char *e = getenv("ROBO_NOPOSECORR"); pc = !(e && e[0] == '1'); }
+    if (pc) psi += HEADING_BIAS_RAD;
+    Vec2 self = w->self.pos; if (pc) { self.x += BLOB_BEHIND_AXLE_CM * cos(psi); self.y += BLOB_BEHIND_AXLE_CM * sin(psi); }
+    b->last_pos = self; b->last_psi = psi; b->have_last_pose = 1;
+    Vec2 self_meas = self; double psi_meas = psi;   // what vision says; the delay model (mpc_observe) must see this, not the predicted pose
+    { static int pr = -1; if (pr < 0) { const char *e = getenv("ROBO_PREDICT"); pr = e ? (e[0] != '0') : CTRL_PREDICT; }
+      if (pr) { Vec2 pp; double ppsi, pw; mpc_predict_pose(&b->mpc, now, self, psi, &pp, &ppsi, &pw); self = pp;
+                static double coast = -1; if (coast < 0) { const char *e = getenv("ROBO_COAST_S"); coast = e ? atof(e) : CTRL_PRED_COAST_S; }
+                psi = ppsi + pw * coast; } }   // heading used for control = where the robot would stop turning if we commanded "stop" now
+    World wc_ = *w; wc_.self.pos = self; wc_.self.heading = (Vec2){cos(psi), sin(psi)};
+    // ---- alpha-beta velocity of the ball and the opponent (vision velocity = 1-frame difference: noisy, see abfilter.h); positions stay as measured ----
+    { static int ab = -1; if (ab < 0) { const char *e = getenv("ROBO_ABFILTER"); ab = e ? (e[0] != '0') : CTRL_ABFILTER; }
+      if (ab) {
+          Vec2 pf; Vec2 vb = ab_update(&b->ab_ball, now, w->ball.valid, w->ball.pos, &pf); if (w->ball.valid) wc_.ball.vel = vb;
+          Vec2 vo = ab_update(&b->ab_opp, now, w->opp.valid, w->opp.pos, &pf); if (w->opp.valid) wc_.opp.vel = vo;
+      } }
+    w = &wc_;
+
+    // ---- opponent memory: bridge short dropouts with the last sighting (extrapolated, capped) so a replan never forgets it is there ----
+    World wm = *w;
+    if (w->opp.valid) { b->opp_last = w->opp.pos; b->opp_last_vel = w->opp.vel; b->opp_last_t = now; b->opp_seen = 1; }
+    else if (b->opp_seen && now - b->opp_last_t < 1.0) {
+        double age = now - b->opp_last_t, sp = hypot(b->opp_last_vel.x, b->opp_last_vel.y), k = sp > 1e-6 ? fmin(age, 0.5) : 0.0;
+        wm.opp.valid = 1; wm.opp.pos = (Vec2){b->opp_last.x + b->opp_last_vel.x * k, b->opp_last.y + b->opp_last_vel.y * k}; wm.opp.vel = b->opp_last_vel;
+    }
+    w = &wm;
+
+    // ---- opponent speed estimate: how fast has it actually been moving? (median of 3 speeds, each over >= 0.4 s of position change, with a slowly decaying maximum). A parked defender
+    // is then no longer assumed to reach the ball at 40 cm/s, so we attack instead of holding the block line; a chaser keeps the high estimate and keeps us careful. ----
+    { static int oa = -1; if (oa < 0) { const char *e = getenv("ROBO_OPP_ADAPT"); oa = e ? (e[0] != '0') : CTRL_OPP_ADAPT; }
+      if (oa && !b->opp_speed_fixed) {
+          double dt_e = b->opp_est_t > 0 ? now - b->opp_est_t : 0.0; b->opp_est_t = now;
+          if (dt_e > 0 && dt_e < 1.0) b->opp_vmax *= exp(-dt_e / OPP_SPEED_DECAY_S);
+          if (w->opp.valid) {
+              if (b->opp_s0t <= 0 || now - b->opp_s0t > 2.0) { b->opp_s0t = now; b->opp_s0p = w->opp.pos; b->opp_nvs = 0; }
+              else if (now - b->opp_s0t >= 0.4) {
+                  double vs = dist(w->opp.pos, b->opp_s0p) / (now - b->opp_s0t); if (vs > 120.0) vs = 120.0;
+                  b->opp_s0t = now; b->opp_s0p = w->opp.pos;
+                  if (b->opp_nvs < 3) b->opp_vs[b->opp_nvs++] = vs; else { b->opp_vs[0] = b->opp_vs[1]; b->opp_vs[1] = b->opp_vs[2]; b->opp_vs[2] = vs; }
+                  if (b->opp_nvs == 3) { double a = b->opp_vs[0], c = b->opp_vs[1], d3 = b->opp_vs[2], med = fmax(fmin(a, c), fmin(fmax(a, c), d3)); if (med > b->opp_vmax) b->opp_vmax = med; }
+              }
+          }
+          b->opp_speed = clampd2(b->opp_vmax, OPP_SPEED_MIN_CMPS, OPP_SPEED_MAX_CMPS);
+      } }
+
+    // ---- lost-ball memory -> ball estimate ----
+    ballmem_update(&b->mem, &f, now, w->ball.valid, w->ball.pos, w->ball.vel, self, w->self.heading, w->opp.valid, w->opp.pos);
+    Vec2 ball = b->mem.est; int confident = (b->mem.state == BALL_VISIBLE) || b->mem.sigma < 25.0;
+    d.ball_state = b->mem.state;
+
+    int handled = 0;
+    // ---- pushed outside the allowed area (e.g. rammed into a protrusion): leave promptly, nothing else matters ----
+    if (!field_robot_ok(&f, self, 6.0)) {
+        Vec2 t = {clampd2(self.x, f.min.x + f.depth + 16, f.max.x - f.depth - 16), clampd2(self.y, f.min.y + 16, f.max.y - 16)};
+        int arr; int g = b->gear; m = steer_to_point(self, psi, t, &g, 0, 25.0, 3.0, &arr); b->gear = g; d.recovering = 1; b->last_override_t = now; d.target = t;
+        handled = 1;
+    }
+
+    // ---- stall recovery (commanded to move, did not): back off briefly ----
+    if (!handled && now < b->recover_until) { m = (Motion){b->last_motion.v >= 0 ? -25.0 : 25.0, 0}; d.recovering = 1; b->last_override_t = now; handled = 1; }
+    if (!handled) {
+    if (b->stall_t0 == 0 || now - b->stall_t0 > 1.5) {
+        if (b->stall_t0 > 0 && fabs(b->last_motion.v) > 10.0 && dist(self, b->stall_ref) < 2.0) { b->recover_until = now + 0.7; b->have_plan = 0; }
+        b->stall_t0 = now; b->stall_ref = self;
+    }
+
+    // ---- plan (with hysteresis; frozen near the ball) ----
+    PlanIn pin = plan_defaults(w); pin.ball_pos = ball; pin.opp_speed = b->opp_speed;
+    Plan np; int ok = plan_shot(&pin, &np);
+    double d_ball = dist(self, ball);
+    int final_phase = (b->phase == PH_ALIGN || b->phase == PH_STRIKE || b->phase == PH_FOLLOW);
+    int ball_moved = b->have_plan && dist(ball, b->plan_ball) > (final_phase ? 6.0 : 8.0);
+    if (b->phase == PH_STRIKE && b->have_plan) ball_moved = 0;   // the ball moving is the strike working: do not replan mid-carry (the strike phase releases by itself)
+    { static int mpc_f = -1; if (mpc_f < 0) { const char *e = getenv("ROBO_MPC"); mpc_f = e ? (e[0] != '0') : CTRL_MPC; }
+      if (mpc_f && b->phase == PH_FOLLOW && b->have_plan && now - b->phase_t < 0.25) ball_moved = 0; }   // MPC mode: stand still for the FOLLOW time after a strike (do not push the ball on with the new approach)
+    if (!b->have_plan || ball_moved || (!final_phase && ok && np.cost < 0.8 * b->plan_cost && np.kind != b->plan.kind) || (!final_phase && now - b->plan_t > 1.5 && ok)) {
+        if (!(final_phase && b->have_plan && !ball_moved)) new_plan(b, &pin, np, ok, now);
+    }
+    (void)d_ball;
+
+    // ---- role ----
+    RoleIn rin; memset(&rin, 0, sizeof rin);
+    rin.f = f; rin.now = now; rin.ball_valid = w->ball.valid; rin.ball_confident = confident; rin.ball = ball; rin.self = self;
+    rin.opp_valid = w->opp.valid; rin.opp = w->opp.pos; rin.t_us = b->have_plan ? b->plan.t_us : 99.0; rin.opp_speed = b->opp_speed;
+    Vec2 block_t; Role role = role_step(&b->role, &rin, &block_t);
+    d.role = role; d.zone = b->role.zone; d.phase = b->phase; d.plan_kind = b->have_plan ? b->plan.kind : PLAN_NONE;
+
+    if ((role == ROLE_ATTACK || role == ROLE_CONTEST || role == ROLE_CLEAR) && b->have_plan && b->plan.kind != PLAN_NONE) {
+        Plan *p = &b->plan; int arr;
+        switch (b->phase) {
+        case PH_TRANSIT: {
+            {   // receding-horizon approach (mpc.c): one continuous behaviour from "anywhere" to "on the shot line, aligned, moving" - no waypoint stop, no pivot state
+                static int mpc_on = -1; if (mpc_on < 0) { const char *e = getenv("ROBO_MPC"); mpc_on = e ? (e[0] != '0') : CTRL_MPC; }
+                if (mpc_on && !p->reverse) {
+                    MpcIn mi; memset(&mi, 0, sizeof mi); mi.f = f; mi.self = self; mi.psi = psi; mi.ball = ball; mi.push_dir = p->push_dir; mi.strike_pos = p->strike_pos; mi.ball_vel = w->ball.vel;
+                    mi.opp_valid = w->opp.valid; mi.opp_pos = w->opp.pos; mi.opp_vel = w->opp.vel;
+                    MpcOut mo; Motion mm = mpc_step(&b->mpc, &mi, now, &mo);
+                    if (mo.ok) {
+                        d.target = mo.guide; m = mm;
+                        if (mo.ready) { b->phase = PH_STRIKE; b->phase_t = now; b->strike_ball0 = ball; b->contact = 0; b->gear = 1; }
+                        break;
+                    }
+                }
+            }
+            int field_used = 0;
+            { static int fld = -1; if (fld < 0) { const char *e = getenv("ROBO_FIELD"); fld = e ? (e[0] != '0') : CTRL_FIELD; }
+              int opp_near = w->opp.valid && dist(w->opp.pos, ball) < CTRL_FIELD_OPP_CLEAR_CM;
+              if (fld && !p->reverse && p->kind == PLAN_DIRECT && !opp_near) {
+                  int done = 0, orbiting = 0, infeas = 0; double th = field_heading(b, &f, self, psi, ball, p->push_dir, &done, &orbiting, &infeas);
+                  if (!infeas) {
+                      field_used = 1;
+                      Vec2 carrot = {self.x + cos(th) * 25.0, self.y + sin(th) * 25.0}; d.target = carrot;
+                      if (done) { b->phase = PH_STRIKE; b->phase_t = now; b->strike_ball0 = ball; b->contact = 0; b->gear = 1; m = steer_curve(self, psi, carrot, CTRL_V_STRIKE, CTRL_CURVE_PIVOT_RAD); }
+                      else if (!orbiting && dist(self, ball) < PLAN_STANDOFF_CM - 6.0) {   // too close to the ball and not lined up: hand over to the waypoint driver (it can reverse to restore the standoff)
+                          field_used = 0;
+                      }
+                      else m = steer_curve(self, psi, carrot, orbiting ? CTRL_FIELD_ORBIT_V : env_d("ROBO_VCURVE", CTRL_V_CURVE), CTRL_CURVE_PIVOT_RAD);
+                  } } }
+            if (field_used) break;
+            if (b->curve_ok && b->npath >= 2) {
+                double rem = 0, ld = clampd2(CTRL_CURVE_LOOK_MIN_CM + 0.4 * fabs(b->last_motion.v), CTRL_CURVE_LOOK_MIN_CM, CTRL_CURVE_LOOK_MAX_CM);
+                Vec2 carrot = path_carrot(b, self, ld, &rem); d.target = carrot;
+                if (rem - b->path_ext < CTRL_CURVE_ARRIVE_CM) {   // at the strike pose: strike straight away if already aligned and on the shot line, else the old stop-and-pivot
+                    Vec2 uu = p->push_dir; double lat = fabs((self.x - ball.x) * uu.y - (self.y - ball.y) * uu.x), eh = fabs(wrap(p->approach_heading - psi));
+                    if (getenv("CURVE_DEBUG")) fprintf(stderr, "curve arrive: eh=%.0f deg lat=%.1f cm v=%.1f npath=%d -> %s\n", eh * 57.3, lat, b->last_motion.v, b->npath, (eh < CTRL_CURVE_ALIGN_RAD && lat < CTRL_CURVE_LAT_CM) ? "STRIKE" : "ALIGN");
+                    if (eh < CTRL_CURVE_ALIGN_RAD && lat < CTRL_CURVE_LAT_CM) { b->phase = PH_STRIKE; b->phase_t = now; b->strike_ball0 = ball; b->contact = 0; b->gear = 1; }
+                    else { b->phase = PH_ALIGN; b->phase_t = now; b->align_ok = 0; }
+                    m = (Motion){0, 0}; if (b->phase == PH_STRIKE) m = steer_curve(self, psi, carrot, CTRL_V_STRIKE, CTRL_CURVE_PIVOT_RAD);
+                    break;
+                }
+                m = steer_curve(self, psi, carrot, env_d("ROBO_VCURVE", CTRL_V_CURVE), CTRL_CURVE_PIVOT_RAD);
+                break;
+            }
+            Vec2 tgt = p->wp[b->wp_i]; d.target = tgt;
+            if (dist(self, tgt) < CTRL_ARRIVE_CM + (b->wp_i + 1 < p->nwp ? 4.0 : 0.0)) {
+                if (b->wp_i + 1 < p->nwp) b->wp_i++;
+                else {
+                    // Fluid approach (experiment): if we arrive roughly facing the strike direction, go straight into the strike WITHOUT stopping to pivot (the strike's pure pursuit merges onto the push line while moving)
+                    static double skip = -1; if (skip < 0) { const char *e = getenv("ROBO_ALIGN_SKIP"); skip = e ? atof(e) : CTRL_ALIGN_SKIP_RAD; }
+                    double eh = fabs(wrap(p->approach_heading - psi));
+                    if (eh < skip) { b->phase = PH_STRIKE; b->phase_t = now; b->strike_ball0 = ball; b->contact = 0; b->gear = p->reverse ? -1 : 1; }
+                    else { b->phase = PH_ALIGN; b->phase_t = now; b->align_ok = 0; }
+                }
+                tgt = p->wp[b->wp_i];
+            }
+            m = steer_to_point(self, psi, tgt, &b->gear, 0, CTRL_V_TRANSIT, CTRL_ARRIVE_CM * 0.5, &arr);
+            break; }
+        case PH_ALIGN: {
+            double e = wrap(p->approach_heading - psi); m = pivot(e, align_tol()); d.target = p->strike_pos;
+            if (fabs(dist(self, p->strike_pos)) > 12.0) { b->phase = PH_TRANSIT; b->wp_i = p->nwp - 1; b->phase_t = now; break; }
+            if (fabs(e) <= align_tol()) b->align_ok++; else b->align_ok = 0;
+            if (b->align_ok >= 4 || (now - b->phase_t > 3.0 && fabs(e) < 0.3)) { b->phase = PH_STRIKE; b->phase_t = now; b->strike_ball0 = ball; b->contact = 0; b->gear = p->reverse ? -1 : 1; }
+            else if (now - b->phase_t > 5.0) { b->have_plan = 0; }
+            break; }
+        case PH_STRIKE: {
+            Vec2 u = p->push_dir; Vec2 bc = {ball.x + p->line_off.x, ball.y + p->line_off.y}; double t = (self.x - bc.x) * u.x + (self.y - bc.y) * u.y;   // line_off: the unstick scoop runs beside the ball, not through it
+            Vec2 proj = {bc.x + u.x * t, bc.y + u.y * t}; Vec2 la = {proj.x + u.x * 20.0, proj.y + u.y * 20.0};
+            int g = p->reverse ? -1 : 1;
+            if (p->unstick && b->contact && (p->carry_dir.x != 0 || p->carry_dir.y != 0)) la = (Vec2){self.x + p->carry_dir.x * 30.0, self.y + p->carry_dir.y * 30.0};   // ball is on the comb: curve away from the wall carrying it
+            m = steer_to_point(self, psi, la, &g, g, p->unstick ? p->v_strike : CTRL_V_STRIKE, 1.0, &arr); d.target = la;
+            if (!b->contact && w->ball.valid && dist(w->ball.pos, b->strike_ball0) > 6.0) { b->contact = 1; b->contact_t = now; }
+            if (w->opp.valid && dist(self, w->opp.pos) < OPP_RADIUS_CM + BOT_RADIUS_CM - 3.0) { b->phase = PH_FOLLOW; b->phase_t = now; m = (Motion){0, 0}; break; }   // do not ram the opponent
+            {   // Carry-through: after contact keep driving along the push line (the ball rides on the comb at OUR speed) and brake only when the ball has detached, the goal line is near, or time is up.
+                // A free strike left the ball at ~33 cm/s and it stopped 18 cm short in the real log; carrying lets the ball leave at full strike speed right at the goal.
+                static int carry_on = -1; if (carry_on < 0) { const char *e = getenv("ROBO_CARRY"); carry_on = e ? (e[0] != '0') : CTRL_CARRY; }
+                int carry = carry_on && p->kind == PLAN_DIRECT && !p->reverse;
+                int release = 0;
+                if (b->contact) {
+                    if (p->unstick && (p->carry_dir.x != 0 || p->carry_dir.y != 0)) release = field_wall_dist(&f, ball) > UNSTICK_CARRY_CLEAR_CM || now - b->contact_t > UNSTICK_CARRY_MAX_S || (ball.x - self.x) * cos(psi) + (ball.y - self.y) * sin(psi) > 28.0;   // carry the ball off the wall, then let it go
+                    else if (!carry) release = now - b->contact_t > (p->unstick ? 0.05 : CTRL_FOLLOW_S);   // unstick: let go at once so the ball bounces off the wall instead of being pressed into it
+                    else { double ahead = (ball.x - self.x) * u.x + (ball.y - self.y) * u.y, dgoal = fabs(self.x - field_inner_x(&f, 0));
+                           release = ahead > CTRL_CARRY_DETACH_CM || dgoal < CTRL_CARRY_STOP_CM || now - b->contact_t > CTRL_CARRY_MAX_S; }
+                }
+                if (release || now - b->phase_t > CTRL_STRIKE_TIMEOUT_S + (carry ? CTRL_CARRY_MAX_S : 0.0)) { b->phase = PH_FOLLOW; b->phase_t = now; }
+            }
+            break; }
+        case PH_FOLLOW:
+            m = (Motion){0, 0};
+            if (now - b->phase_t > 0.25) b->have_plan = 0;   // replan from scratch
+            break;
+        }
+    } else if (role == ROLE_ATTACK || role == ROLE_CONTEST || role == ROLE_CLEAR) {
+        // wanted to attack but NO feasible plan (e.g. ball pinned in a corner or beside the opponent): never sit idle. Cycle GOTO (open side of the ball) -> PUSH
+        // (nudge it) -> BACK (retreat), then replan; after 3 failed cycles hold the block line for a moment so the situation can change.
+        d.fallback = 1;
+        int arr; int g = b->gear; Vec2 cen = {0.5 * (f.min.x + f.max.x), f.mid_y};
+        Vec2 dir = {cen.x - ball.x, cen.y - ball.y}; double L = hypot(dir.x, dir.y); if (L < 1e-6) { dir = (Vec2){1, 0}; L = 1; }
+        Vec2 pre = {ball.x + dir.x / L * 28.0, ball.y + dir.y / L * 28.0};
+        pre.x = clampd2(pre.x, f.min.x + f.depth + 14, f.max.x - f.depth - 14); pre.y = clampd2(pre.y, f.min.y + 14, f.max.y - 14);
+        int opp_at_ball = w->opp.valid && dist(w->opp.pos, ball) < OPP_RADIUS_CM + BOT_RADIUS_CM + 4.0;   // its body is on the ball
+        if (opp_at_ball && now > b->fb_force_until) {                     // patience: hold off for 3 s, then try anyway for 8 s
+            if (b->fb_hold_t0 == 0) b->fb_hold_t0 = now;
+            if (now - b->fb_hold_t0 > 3.0) { b->fb_force_until = now + 8.0; b->fb_hold_t0 = 0; }
+        }
+        if (!opp_at_ball) b->fb_hold_t0 = 0;
+        if (now <= b->fb_force_until) opp_at_ball = 0;
+        if (b->fb_tries >= 3 || opp_at_ball) {   // pause at the block line (also whenever the opponent is at the ball: do not ram it), then start over
+            m = go_around(b, &f, w, self, psi, block_t, ball, 1, 4.0, &arr, &d.target);
+            if (arr) m = pivot(wrap(atan2(ball.y - self.y, ball.x - self.x) - psi), 0.25);
+            if (now - b->fb_t > 2.5) { b->fb_tries = 0; b->fb_phase = 0; b->fb_t = now; }
+        } else if (b->fb_phase == 0) {          // GOTO the open side, around the opponent and the ball
+            PlanCircle oc[2]; int no = 0;
+            oc[no++] = (PlanCircle){ball, BALL_RADIUS_CM + BOT_RADIUS_CM + 3.0};
+            if (w->opp.valid) oc[no++] = (PlanCircle){w->opp.pos, OPP_RADIUS_CM + BOT_RADIUS_CM + 3.0};
+            Vec2 wp[PLAN_MAX_WP]; double plen; int nw = plan_path(&f, self, pre, oc, no, 12.0, wp, PLAN_MAX_WP, &plen);
+            Vec2 tgt = nw > 0 ? wp[0] : pre; int last = (nw <= 1);
+            m = steer_to_point(self, psi, tgt, &g, 0, CTRL_V_TRANSIT, last ? 7.0 : 3.0, &arr); b->gear = g; d.target = tgt;
+            if ((arr && last) || now - b->fb_t > 6.0 || nw == 0) { b->fb_phase = 1; b->fb_t = now; }
+        } else if (b->fb_phase == 1) {          // PUSH toward the ball
+            int gg = 1; m = steer_to_point(self, psi, ball, &gg, 1, 22.0, 9.0, &arr); d.target = ball;
+            if (arr || now - b->fb_t > 1.6) { b->fb_phase = 2; b->fb_t = now; }
+        } else {                                // BACK off
+            m = (Motion){-25.0, 0}; if (now - b->fb_t > 0.8) { b->fb_phase = 0; b->fb_t = now; b->fb_tries++; b->have_plan = 0; }
+        }
+    } else if (role == ROLE_BLOCK) {
+        // defend: hold the ball-goal line in front of the protrusion and face the ball
+        int arr; m = go_around(b, &f, w, self, psi, block_t, ball, 1, 4.0, &arr, &d.target);
+        if (arr) m = pivot(wrap(atan2(ball.y - self.y, ball.x - self.x) - psi), 0.25);
+    } else {   // ROLE_SEARCH
+        int arr; int g = b->gear;
+        if (b->mem.state == BALL_UNDER_US) { m = (b->mem.age < 1.0) ? (Motion){-20.0, 0} : pivot(0.8, 0.0); d.target = self; }
+        else { Vec2 t = b->mem.est; m = go_around(b, &f, w, self, psi, t, t, 0, 15.0, &arr, &d.target);
+               if (arr) { Vec2 c = {0.5 * (f.min.x + f.max.x), f.mid_y}; m = go_around(b, &f, w, self, psi, c, c, 0, 20.0, &arr, &d.target); } }
+    }
+
+    }  // !handled
+
+    // ---- ball-clear filter (see ball_clear) ----
+    { static int bc = -1; if (bc < 0) { const char *e = getenv("ROBO_BALLCLEAR"); bc = !(e && e[0] == '0'); }
+      int pushing = (b->phase == PH_STRIKE) || (d.fallback && b->fb_phase == 1);
+      if (bc && !pushing && !d.recovering && (fabs(m.v) > 1.0 || fabs(m.w) > 0.05) && (w->ball.valid || b->mem.state == BALL_VISIBLE) && dist(self, ball) < 60.0) { Motion m0 = m; m = ball_clear(self, psi, ball, w->ball.valid ? w->ball.vel : (Vec2){0, 0}, m); if (getenv("BALLCLEAR_DBG") && (m.v != m0.v || m.w != m0.w)) fprintf(stderr, "ballclear: phase %d role %d d_ball %.1f cmd (%.1f,%.2f) -> (%.1f,%.2f) ball v %.0f\n", b->phase, d.role, dist(self, ball), m0.v, m0.w, m.v, m.w, w->ball.valid ? hypot(w->ball.vel.x, w->ball.vel.y) : 0.0); } }
+    // ---- body-overlap reflex: if we are touching the opponent's body, back away from it (never sustain a head-to-side shove) ----
+    if (w->opp.valid && !d.recovering) {
+        double dd = dist(self, w->opp.pos);
+        if (dd < OPP_RADIUS_CM + BOT_RADIUS_CM - 4.0) {
+            double ahead = (w->opp.pos.x - self.x) * w->self.heading.x + (w->opp.pos.y - self.y) * w->self.heading.y;
+            m = (Motion){ahead > 0 ? -22.0 : 22.0, 0}; d.fallback = d.fallback; b->last_override_t = now;
+        }
+    }
+    // ---- safety filter: never drive toward a place the robot may not be (walls, protrusions) ----
+    { Vec2 ahead = {self.x + w->self.heading.x * m.v * 0.35, self.y + w->self.heading.y * m.v * 0.35};
+      double wa = field_wall_dist(&f, ahead), ws = field_wall_dist(&f, self);
+      double lim = (b->phase == PH_STRIKE || b->phase == PH_ALIGN) ? PLAN_STRIKE_WALL_MARGIN_CM : 12.0;
+      if (fabs(m.v) > 1.0 && wa < ws) {
+          // moving closer to a wall: cap the speed by the room left (stopping needs ~0.3 s of travel) but never freeze while there is room: the robot may creep at >= 12 cm/s until its axle is
+          // within `lim` of the wall. (The old rule zeroed the speed whenever the 0.35 s look-ahead point entered the band, which froze the robot 16 cm from a ball resting near the goal line.)
+          double vcap = (ws - lim) / 0.30; if (vcap < 12.0) vcap = 12.0;
+          if (fabs(m.v) > vcap) m.v = m.v > 0 ? vcap : -vcap;
+          if (ws <= lim + 0.5) m.v = 0;
+      }      // moving closer to a wall/protrusion inside the keep-out band: stop (pivoting and backing off stay allowed)
+    }
+    // clean = nothing is pushing on us: not recovering, not in contact/strike, no opponent within 45 cm, away from walls
+    b->last_motion = m;
+    mpc_observe(&b->mpc, now, m, self_meas, psi_meas);
+    out->v = m.v / b->kv; out->w = m.w / b->kw;     // divide by the achieved/sent ratios: compensates a wrong calibration constant
+    // the regression must use what was actually SENT (scaled), otherwise the correction feeds back into its own measurement (converges to sqrt of the true ratio)
+    { int clean = !d.recovering && now - b->last_override_t > 1.5 && b->phase != PH_STRIKE && b->phase != PH_FOLLOW && !(w->opp.valid && dist(self, w->opp.pos) < 45.0) && field_wall_dist(&f, self) > 20.0;
+      adapt_step(b, now, clean, self, psi, *out); }
+    d.phase = b->phase; if (dbg) *dbg = d;
+}

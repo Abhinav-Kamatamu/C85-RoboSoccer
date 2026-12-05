@@ -1,0 +1,17 @@
+.local
+RS_Distro_2025/src/simulatte
+RS_Distro_2025/src/isolated_problems
+*.o
+RS_Distro_2025/src/roboSoccer
+RS_Distro_2025/src/bench_test
+
+RS_Distro_2025/config.log
+RS_Distro_2025/config.status
+RS_Distro_2025/Makefile
+RS_Distro_2025/src/Makefile
+RS_Distro_2025/autom4te.cache/
+RS_Distro_2025/src/**/.deps/
+RS_Distro_2025/src/**/.dirstamp
+out/
+*.png
+*.jpg
