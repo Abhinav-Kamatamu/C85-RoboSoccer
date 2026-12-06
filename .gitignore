@@ -15,3 +15,4 @@ RS_Distro_2025/src/**/.dirstamp
 out/
 *.png
 *.jpg
+RS_Distro_2025/src/positions_*.log
