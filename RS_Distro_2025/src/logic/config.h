@@ -107,6 +107,25 @@
 #define OPP_SPEED_INIT_CMPS       30.0   // before it has been seen moving
 #define OPP_SPEED_DECAY_S         6.0    // the estimate forgets its fastest recent burst with this time constant
 
+// ---- wall trap: N/S and E/W walls, drive the ball into the wall, then pivot on one wheel ----
+#define OPP_L_CM                  25.0
+#define OPP_W_CM                  20.0
+#define WALL_TRAP_BAND_CM         10.0
+#define WALL_TRAP_END_FRAC        0.1875
+#define WALL_TRAP_V_CMPS          35.0
+#define WALL_TRAP_NOPROG_S        0.3
+#define WALL_TRAP_STALL_CM        1.0
+#define WALL_TRAP_W_RADPS         4.0
+#define WALL_TRAP_AIM_TOL_RAD     0.09
+#define WALL_TRAP_MOVED_RAD       0.05
+#define WALL_TRAP_JAM_S           0.6
+#define WALL_TRAP_PIVOT_MAX_S     1.5
+#define WALL_TRAP_OPP_GAP_CM      5.0
+#define WALL_TRAP_OPP_CLEAR_CM    2.0
+#define WALL_TRAP_WALL_CLEAR_CM   2.0
+#define WALL_TRAP_EW_CORNER_FRAC  0.1
+#define WALL_TRAP_EW_GOAL_FRAC    0.3
+
 // ---- roles / zones / lost ball (PLACEHOLDERS: roll friction + wall bounce come from ident run D) ----
 #define ZONE_S4_MAX               0.12   // normalised distance of the ball from our goal (0 = our end wall, 1 = their end wall)
 #define ZONE_S3_MAX               0.25
