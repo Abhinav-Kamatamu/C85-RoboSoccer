@@ -114,7 +114,7 @@ am_roboSoccer_OBJECTS = roboSoccer.$(OBJEXT) \
 	logic/modes.$(OBJEXT) logic/ident.$(OBJEXT) \
 	logic/field.$(OBJEXT) logic/plan.$(OBJEXT) \
 	logic/ballmem.$(OBJEXT) logic/role.$(OBJEXT) \
-	logic/mpc.$(OBJEXT) logic/soccer.$(OBJEXT)
+	logic/mpc.$(OBJEXT) logic/tpath.$(OBJEXT) logic/soccer.$(OBJEXT)
 roboSoccer_OBJECTS = $(am_roboSoccer_OBJECTS)
 roboSoccer_LDADD = $(LDADD)
 AM_V_P = $(am__v_P_@AM_V@)
@@ -144,7 +144,7 @@ am__depfiles_remade = ./$(DEPDIR)/roboAI.Po ./$(DEPDIR)/roboSoccer.Po \
 	logic/$(DEPDIR)/drive.Po logic/$(DEPDIR)/field.Po \
 	logic/$(DEPDIR)/fsm.Po logic/$(DEPDIR)/gyro.Po \
 	logic/$(DEPDIR)/ident.Po logic/$(DEPDIR)/modes.Po \
-	logic/$(DEPDIR)/mpc.Po logic/$(DEPDIR)/perception.Po \
+	logic/$(DEPDIR)/mpc.Po logic/$(DEPDIR)/tpath.Po logic/$(DEPDIR)/perception.Po \
 	logic/$(DEPDIR)/plan.Po logic/$(DEPDIR)/role.Po \
 	logic/$(DEPDIR)/soccer.Po logic/$(DEPDIR)/vec2.Po
 am__mv = mv -f
@@ -288,7 +288,7 @@ top_builddir = @top_builddir@
 top_srcdir = @top_srcdir@
 roboSoccer_SOURCES = roboSoccer.c imagecapture/imageCapture.c imagecapture/avilib.c imagecapture/color.c imagecapture/gui.c imagecapture/imageProc.c imagecapture/svdDynamic.c imagecapture/utils.c imagecapture/v4l2uvc.c \
 			API/btcomm.c API/ev3_motor_ext.c roboAI.c \
-			logic/vec2.c logic/drive.c logic/fsm.c logic/perception.c logic/gyro.c logic/modes.c logic/ident.c logic/field.c logic/plan.c logic/ballmem.c logic/role.c logic/mpc.c logic/soccer.c
+			logic/vec2.c logic/drive.c logic/fsm.c logic/perception.c logic/gyro.c logic/modes.c logic/ident.c logic/field.c logic/plan.c logic/ballmem.c logic/role.c logic/mpc.c logic/tpath.c logic/soccer.c
 
 AM_CPPFLAGS = -fpermissive
 # OpenMP: the vision code (fieldUnwarp2, bgSubtract3, display copy, imageProc)
@@ -471,6 +471,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/ident.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/modes.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/mpc.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/tpath.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/perception.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/plan.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/role.Po@am__quote@ # am--include-marker
@@ -651,6 +652,7 @@ distclean: distclean-am
 	-rm -f logic/$(DEPDIR)/ident.Po
 	-rm -f logic/$(DEPDIR)/modes.Po
 	-rm -f logic/$(DEPDIR)/mpc.Po
+	-rm -f logic/$(DEPDIR)/tpath.Po
 	-rm -f logic/$(DEPDIR)/perception.Po
 	-rm -f logic/$(DEPDIR)/plan.Po
 	-rm -f logic/$(DEPDIR)/role.Po
@@ -721,6 +723,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f logic/$(DEPDIR)/ident.Po
 	-rm -f logic/$(DEPDIR)/modes.Po
 	-rm -f logic/$(DEPDIR)/mpc.Po
+	-rm -f logic/$(DEPDIR)/tpath.Po
 	-rm -f logic/$(DEPDIR)/perception.Po
 	-rm -f logic/$(DEPDIR)/plan.Po
 	-rm -f logic/$(DEPDIR)/role.Po

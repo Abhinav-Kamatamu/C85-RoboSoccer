@@ -1,4 +1,5 @@
 #include "soccer.h"
+#include "tpath.h"
 #include "config.h"
 #include "vec2.h"
 #include <math.h>
@@ -93,7 +94,7 @@ static Motion go_around(Brain *b, const Field *f, const World *w, Vec2 self, dou
 
     int reached = 0;
     int gear = b->gear;
-    Motion m = steer_to_point(self, psi, next, &gear, 0, CTRL_V_TRANSIT, is_last ? stop_r : 3.0, &reached);
+    Motion m = steer_to_point(self, psi, next, &gear, 0, env_double("ROBO_VTRANSIT", CTRL_V_TRANSIT), is_last ? stop_r : 3.0, &reached);
     b->gear = gear;
     if (arrived) *arrived = reached && is_last;
     return m;
@@ -223,15 +224,63 @@ static void swing_set(Brain *b, int stage, int power, double now) {
 static void swing_update(Brain *b, double now) {
     if (!swing_enabled()) return;
     // First frame: drive the arm home (against its stop) so the first kick starts from home
-    static int homed = 0;
+    // env ROBO_SWING_HOME=<seconds after the first frame> delays the homing (default 0 = first frame); a NEGATIVE value skips it. Lab diagnostic (2026-12-06): with the swinger on, the robot sits almost
+    // still for the first ~1.5 s although the brain commands ~42 cm/s (real logs 17:20-22:35); without the swinger it is at 32 cm/s within 0.5-1 s. This switch tests whether the homing command is the cause.
+    static int homed = 0; static double t_first = -1;
     if (!homed) {
-        homed = 1;
-        swing_set(b, 3, 25, now);
-        return;
+        const char *hm = getenv("ROBO_SWING_HOME"); double delay = hm ? atof(hm) : 0.0;
+        if (t_first < 0) t_first = now;
+        if (delay < 0) homed = 1;
+        else if (now - t_first >= delay) {
+            homed = 1;
+            swing_set(b, 3, 25, now);
+            return;
+        }
     }
     if (b->swing_stage == 1 && now - b->swing_t >= env_double("ROBO_SWING_KICK_S", SWING_KICK_S)) swing_set(b, 2, 0, now);   // kick over: stop
     else if (b->swing_stage == 2 && now - b->swing_t >= 0.05) swing_set(b, 3, 25, now);                                     // pause over: return
     else if (b->swing_stage == 3 && now - b->swing_t >= SWING_RETURN_S) swing_set(b, 0, 0, now);                            // home: idle
+}
+
+// ---- where will the kicked ball go? ----
+// The ball leaves ~0.23 s AFTER the fire command, and it goes where the robot points THEN. Fit on 71 real kicks (logs 2026-12-05 20:35-22:37): ball direction = (straight-line fit of the RAW vision heading over
+// the last HIT_FIT_S, evaluated now) + HIT_LEAD_S * (commanded turn rate) + HIT_OFFSET_DEG. It predicts the heading at the hit to 2.1 deg RMS; the delay-predicted psi used for driving managed 5.8 deg with a
+// -4.4 deg offset (that was the whole "swinger aim bias"). env ROBO_HIT_EST=0 = old behaviour (psi + swing bias), ROBO_HIT_LEAD, ROBO_HIT_OFFSET_DEG.
+static int hit_est_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *env = getenv("ROBO_HIT_EST");
+        on = env ? (env[0] != '0') : CTRL_HIT_EST;
+    }
+    return on;
+}
+static double hit_offset_deg(Brain *b) {
+    if (!b->hit_off_init) {
+        const char *env = getenv("ROBO_HIT_OFFSET_DEG");
+        b->hit_off_deg = env ? atof(env) : HIT_OFFSET_DEG;
+        b->hit_off_init = 1;
+    }
+    return b->hit_off_deg;
+}
+// predicted direction (rad) the ball would leave in if the kick were commanded now; returns 0 until there is enough heading history
+static int hit_direction(Brain *b, double now, double *out) {
+    double ref = 0, sx = 0, sy = 0, sxx = 0, sxy = 0, newest = -1e18;
+    int n = 0;
+    for (int i = 0; i < HIT_HIST; i++) if (b->vh_t[i] > newest) { newest = b->vh_t[i]; ref = b->vh_psi[i]; }
+    for (int i = 0; i < HIT_HIST; i++) {
+        double x = b->vh_t[i] - now;
+        if (b->vh_t[i] <= 0 || x < -HIT_FIT_S || x > 0.001) continue;
+        double y = wrap(b->vh_psi[i] - ref);
+        sx += x; sy += y; sxx += x * x; sxy += x * y; n++;
+    }
+    if (n < 4) return 0;
+    double den = n * sxx - sx * sx, slope = den > 1e-9 ? (n * sxy - sx * sy) / den : 0.0, at_now = ref + (sy - slope * sx) / n;
+    double w_sum = 0; int wn = 0;
+    for (int i = 0; i < HIT_HIST; i++) if (b->cw_t[i] > 0 && now - b->cw_t[i] <= 0.25) { w_sum += b->cw_w[i]; wn++; }
+    static double lead = -1;
+    if (lead < 0) { const char *env = getenv("ROBO_HIT_LEAD"); lead = env ? atof(env) : HIT_LEAD_S; }
+    *out = wrap(at_now + lead * (wn ? w_sum / wn : 0.0) + hit_offset_deg(b) * M_PI / 180.0);
+    return 1;
 }
 
 // ---- adaptive swinger aim bias ----
@@ -277,6 +326,20 @@ static void swing_adapt_update(Brain *b, const World *w, double now) {
         double aim_dir = atan2(b->kick_aim.y - b->kick_launch_pos.y, b->kick_aim.x - b->kick_launch_pos.x);
         double err_deg = wrap(ball_dir - aim_dir) * 57.29578, head_err_deg = b->kick_head_err * 57.29578;
 
+        if (hit_est_on()) {
+            double residual = wrap(ball_dir - b->kick_pred_dir) * 57.29578;
+            if (fabs(err_deg) < 25.0 && fabs(residual) < 15.0 && dist(ball, b->kick_launch_pos) > 12.0) {
+                double old_off = hit_offset_deg(b);
+                if (!getenv("ROBO_SWING_ADAPT") || atof(getenv("ROBO_SWING_ADAPT")) != 0) {
+                    b->hit_off_deg = old_off + 0.10 * residual;
+                    if (b->hit_off_deg < -8.0) b->hit_off_deg = -8.0;
+                    if (b->hit_off_deg > 3.0) b->hit_off_deg = 3.0;
+                }
+                fprintf(stderr, "[hit-offset] kick error %+.1f deg (prediction off by %+.1f) -> offset %.2f -> %.2f deg\n", err_deg, residual, old_off, b->hit_off_deg);
+            }
+            b->kick_tracking = 0;
+            return;
+        }
         // Only a clean launch counts (deflections / pushes are ignored)
         if (fabs(err_deg) < 25.0 && fabs(head_err_deg) < 12.0 && dist(ball, b->kick_launch_pos) > 12.0) {
             const double B = -1.39;
@@ -342,7 +405,7 @@ static void new_plan(Brain *b, const PlanIn *pin, Plan np, int ok, double now) {
     b->plan_t = now;
     b->wp_index = 0;
     b->gear = 1;
-    b->phase = PH_TRANSIT;
+    b->phase = PHASE_TRANSIT;
     b->phase_t = now;
     b->align_ok = 0;
     b->in_contact = 0;
@@ -1041,6 +1104,7 @@ static void sanitize_agent(Agent *a, int robot) {
 
 void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
     Motion motion = {0, 0};
+    int tpath_driving = 0;   // the time-optimal planner is steering: it keeps its own distance from the ball
     BrainDbg info;
     memset(&info, 0, sizeof info);
 
@@ -1089,6 +1153,11 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
     // env ROBO_NOPOSECORR=1 disables (A/B on the robot).
     double psi = atan2(w->self.heading.y, w->self.heading.x);
     if (vec2_len(w->self.heading) < 1e-6) psi = 0;
+    if (vec2_len(w->self.heading) >= 1e-6) {
+        b->vh_i = (b->vh_i + 1) % HIT_HIST;
+        b->vh_t[b->vh_i] = now;
+        b->vh_psi[b->vh_i] = psi;
+    }
     static int pose_correction = -1;
     if (pose_correction < 0) {
         const char *env = getenv("ROBO_NOPOSECORR");
@@ -1241,7 +1310,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
     if (!handled) {
         if (b->stall_t0 == 0 || now - b->stall_t0 > 1.5) {
             if (b->stall_t0 > 0 && fabs(b->last_motion.v) > 10.0 && dist(self, b->stall_ref) < 2.0
-                && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PH_STRIKE)) {
+                && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PHASE_STRIKE)) {
                 b->recover_until = now + 0.7;
                 b->have_plan = 0;
             }
@@ -1256,10 +1325,10 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         Plan candidate;
         int plan_found = plan_shot(&plan_in, &candidate);
         double ball_dist = dist(self, ball);
-        int final_phase = (b->phase == PH_ALIGN || b->phase == PH_STRIKE || b->phase == PH_FOLLOW);
+        int final_phase = (b->phase == PHASE_ALIGN || b->phase == PHASE_STRIKE || b->phase == PHASE_FOLLOW);
         int ball_moved = b->have_plan && dist(ball, b->plan_ball) > (final_phase ? 6.0 : 8.0);
         // The ball moving is the strike working: do not replan mid-carry (the strike phase releases by itself)
-        if (b->phase == PH_STRIKE && b->have_plan) ball_moved = 0;
+        if (b->phase == PHASE_STRIKE && b->have_plan) ball_moved = 0;
         {
             // MPC mode: stand still for the FOLLOW time after a strike (do not push the ball on with the new approach)
             static int mpc_follow = -1;
@@ -1267,7 +1336,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                 const char *env = getenv("ROBO_MPC");
                 mpc_follow = env ? (env[0] != '0') : CTRL_MPC;
             }
-            if (mpc_follow && b->phase == PH_FOLLOW && b->have_plan && now - b->phase_t < 0.25) ball_moved = 0;
+            if (mpc_follow && b->phase == PHASE_FOLLOW && b->have_plan && now - b->phase_t < 0.25) ball_moved = 0;
         }
         int timer_replan = !final_phase && now - b->plan_t > 1.5 && plan_found;
         if (timer_replan && b->have_plan && !ball_moved) {
@@ -1315,14 +1384,62 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         info.plan_kind = b->have_plan ? b->plan.kind : PLAN_NONE;
 
         if ((role == ROLE_ATTACK || role == ROLE_CONTEST || role == ROLE_CLEAR
-             || (b->plan.kind == PLAN_WALL_TRAP && b->phase == PH_STRIKE && b->trap_stage == 1))
+             || (b->plan.kind == PLAN_WALL_TRAP && b->phase == PHASE_STRIKE && b->trap_stage == 1))
             && b->have_plan && b->plan.kind != PLAN_NONE) {
             Plan *plan = &b->plan;
             int arrived;
             switch (b->phase) {
 
             // ======== TRANSIT: get to the strike pose ========
-            case PH_TRANSIT: {
+            case PHASE_TRANSIT: {
+                {
+                    // TIME-OPTIMAL APPROACH, NO PIVOTS (tpath.c): plan arcs from the current pose to the "ready to shoot" pose and hand straight over to STRIKE there. env ROBO_TPATH=1.
+                    static int tpath_on = -1;
+                    if (tpath_on < 0) {
+                        const char *env = getenv("ROBO_TPATH");
+                        tpath_on = env ? (env[0] != '0') : CTRL_TPATH;
+                    }
+                    if (tpath_on && (plan->kind == PLAN_DIRECT || plan->kind == PLAN_BANK) && !plan->reverse && !plan->unstick) {
+                        Vec2 u = plan->push_dir;
+                        double gate_cm = env_double("ROBO_TPATH_GATE", TPATH_GATE_CM), gate_lat = env_double("ROBO_TPATH_LAT", TPATH_ENTRY_LAT_CM);
+                        Vec2 ready = {ball.x - u.x * gate_cm, ball.y - u.y * gate_cm};
+                        double ready_psi = atan2(u.y, u.x), head_off = fabs(wrap(ready_psi - psi));
+                        double along = (self.x - ball.x) * u.x + (self.y - ball.y) * u.y, lat = fabs(-(self.x - ball.x) * u.y + (self.y - ball.y) * u.x);
+                        // ready: at the pose, or already inside the corridor between it and the ball
+                        if ((dist(self, ready) < TPATH_GOAL_CM + 1.0 && lat < gate_lat && head_off < TPATH_GOAL_RAD + 0.05)
+                            || (along < -9.0 && along > -gate_cm - 6.0 && lat < gate_lat && head_off < 0.30)) {
+                            b->phase = PHASE_STRIKE;
+                            b->phase_t = now;
+                            b->strike_ball_start = ball;
+                            b->in_contact = 0;
+                            b->gear = 1;
+                            motion = (Motion){TPATH_V_SLOW, clamp(2.2 * wrap(ready_psi - psi), -2.0, 2.0)};
+                            break;
+                        }
+                        // commit to forward/reverse for TPATH_GEAR_HOLD_S: replanning from scratch every frame otherwise flips the gear each frame and the robot stands still (seen 35 s in the sim)
+                        int hold = (b->tp_gear && now - b->tp_gear_t < TPATH_GEAR_HOLD_S) ? b->tp_gear : 0;
+                        TpathIn tp_in = {f, ball, u, w->opp.valid, w->opp.pos, hold};
+                        TpathOut tp_out;
+                        int tp_ok = tpath_plan(&tp_in, self, psi, ready, ready_psi, b->last_motion, &tp_out);
+                        if (!tp_ok && hold) {
+                            tp_in.first_gear = 0;
+                            tp_ok = tpath_plan(&tp_in, self, psi, ready, ready_psi, b->last_motion, &tp_out);
+                        }
+                        if (tp_ok) {
+                            motion = tp_out.first;
+                            int gear_now = motion.v > 0 ? 1 : -1;
+                            if (gear_now != b->tp_gear || now - b->tp_gear_t > 2.0) {
+                                b->tp_gear = gear_now;
+                                b->tp_gear_t = now;
+                            }
+                            tpath_driving = 1;
+                            info.target = tp_out.n > 3 ? tp_out.pts[3] : ready;
+                            if (getenv("TPATH_DEBUG")) fprintf(stderr, "tpath: eta %.2f s, %d nodes, cmd v=%.0f w=%.1f\n", tp_out.time_s, tp_out.expanded, motion.v, motion.w);
+                            break;
+                        }
+                        // no pivot-free route (e.g. ball against a wall): fall through to the old approach
+                    }
+                }
                 {
                     // Receding-horizon approach (mpc.c): one continuous behaviour from "anywhere" to "on the
                     // shot line, aligned, moving" - no waypoint stop, no pivot state
@@ -1350,7 +1467,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                             info.target = mpc_out.guide;
                             motion = mpc_motion;
                             if (mpc_out.ready) {
-                                b->phase = PH_STRIKE;
+                                b->phase = PHASE_STRIKE;
                                 b->phase_t = now;
                                 b->strike_ball_start = ball;
                                 b->in_contact = 0;
@@ -1378,7 +1495,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                             Vec2 carrot = {self.x + cos(heading) * 25.0, self.y + sin(heading) * 25.0};
                             info.target = carrot;
                             if (done) {
-                                b->phase = PH_STRIKE;
+                                b->phase = PHASE_STRIKE;
                                 b->phase_t = now;
                                 b->strike_ball_start = ball;
                                 b->in_contact = 0;
@@ -1414,18 +1531,18 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                         }
                         if (heading_err < (b->reverse_in ? env_double("ROBO_REVIN_ALIGN", 0.5) : env_double("ROBO_CURVE_ALIGN", CTRL_CURVE_ALIGN_RAD))
                             && lateral < (b->reverse_in ? env_double("ROBO_REVIN_LAT", 6.0) : env_double("ROBO_CURVE_LAT", CTRL_CURVE_LAT_CM))) {
-                            b->phase = PH_STRIKE;
+                            b->phase = PHASE_STRIKE;
                             b->phase_t = now;
                             b->strike_ball_start = ball;
                             b->in_contact = 0;
                             b->gear = 1;
                         } else {
-                            b->phase = PH_ALIGN;
+                            b->phase = PHASE_ALIGN;
                             b->phase_t = now;
                             b->align_ok = 0;
                         }
                         motion = (Motion){0, 0};
-                        if (b->phase == PH_STRIKE) motion = steer_curve(self, psi, carrot, CTRL_V_STRIKE, CTRL_CURVE_PIVOT_RAD);
+                        if (b->phase == PHASE_STRIKE) motion = steer_curve(self, psi, carrot, CTRL_V_STRIKE, CTRL_CURVE_PIVOT_RAD);
                         break;
                     }
                     motion = steer_curve_gear(b, self, psi, carrot, env_double("ROBO_VCURVE", CTRL_V_CURVE), CTRL_CURVE_PIVOT_RAD);
@@ -1449,31 +1566,31 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                         }
                         double heading_err = fabs(wrap(plan->approach_heading - psi));
                         if (heading_err < skip_align) {
-                            b->phase = PH_STRIKE;
+                            b->phase = PHASE_STRIKE;
                             b->phase_t = now;
                             b->strike_ball_start = ball;
                             b->in_contact = 0;
                             b->gear = plan->reverse ? -1 : 1;
                         } else {
-                            b->phase = PH_ALIGN;
+                            b->phase = PHASE_ALIGN;
                             b->phase_t = now;
                             b->align_ok = 0;
                         }
                     }
                     target = plan->wp[b->wp_index];
                 }
-                motion = steer_to_point(self, psi, target, &b->gear, 0, CTRL_V_TRANSIT, CTRL_ARRIVE_CM * 0.5, &arrived);
+                motion = steer_to_point(self, psi, target, &b->gear, 0, env_double("ROBO_VTRANSIT", CTRL_V_TRANSIT), CTRL_ARRIVE_CM * 0.5, &arrived);
                 break;
             }
 
             // ======== ALIGN: pivot to the approach heading at the strike pose ========
-            case PH_ALIGN: {
+            case PHASE_ALIGN: {
                 double err = wrap(plan->approach_heading - psi);
                 motion = pivot(err, align_tol());
                 info.target = plan->strike_pos;
                 if (fabs(dist(self, plan->strike_pos)) > 12.0) {
                     // Drifted off the strike pose: drive back to it
-                    b->phase = PH_TRANSIT;
+                    b->phase = PHASE_TRANSIT;
                     b->wp_index = plan->nwp - 1;
                     b->phase_t = now;
                     break;
@@ -1481,7 +1598,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                 if (fabs(err) <= align_tol()) b->align_ok++;
                 else b->align_ok = 0;
                 if (b->align_ok >= 4 || (now - b->phase_t > 3.0 && fabs(err) < 0.3)) {
-                    b->phase = PH_STRIKE;
+                    b->phase = PHASE_STRIKE;
                     b->phase_t = now;
                     b->strike_ball_start = ball;
                     b->in_contact = 0;
@@ -1493,7 +1610,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
             }
 
             // ======== STRIKE ========
-            case PH_STRIKE: {
+            case PHASE_STRIKE: {
                 if (plan->kind == PLAN_WALL_TRAP) {
                     // ---- wall trap: press the ball into the wall until it stops moving, then pivot it out ----
                     Vec2 n = {-plan->push_dir.x, -plan->push_dir.y};
@@ -1524,7 +1641,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                             motion = steer_to_point(self, psi, look_ahead, &gear, 1, WALL_TRAP_V_CMPS, 1.0, &arrived);
                             info.target = look_ahead;
                             if (now - b->phase_t > CTRL_STRIKE_TIMEOUT_S) {
-                                b->phase = PH_FOLLOW;
+                                b->phase = PHASE_FOLLOW;
                                 b->phase_t = now;
                                 motion = (Motion){0, 0};
                             }
@@ -1556,7 +1673,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                             b->contact_t = now;
                             b->gear = 1;
                         } else {
-                            b->phase = PH_FOLLOW;
+                            b->phase = PHASE_FOLLOW;
                             b->phase_t = now;
                         }
                         break;
@@ -1580,27 +1697,39 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                     look_ahead = (Vec2){self.x + plan->carry_dir.x * 30.0, self.y + plan->carry_dir.y * 30.0};
                 }
                 int swing_strike = swing_enabled() && (plan->kind == PLAN_DIRECT || plan->kind == PLAN_BANK) && !plan->reverse && !plan->unstick;
+                // Preferred: steer and gate on where the ball would actually go (hit_direction). Otherwise the older constant bias on the driving psi.
+                double hit_dir = 0;
+                int use_hit = swing_strike && hit_est_on() && hit_direction(b, now, &hit_dir);
                 // Adaptive (see swing_adapt_update); may be 0 or negative
-                double swing_bias = swing_strike ? swing_bias_deg(b) * M_PI / 180.0 : 0.0;
+                double swing_bias = (swing_strike && !use_hit) ? swing_bias_deg(b) * M_PI / 180.0 : 0.0;
                 if (swing_strike && swing_bias != 0.0) {
                     // Aim the heading at (shot direction + bias): that is where the swinger's ball really goes along the shot line
                     double cb = cos(swing_bias), sb = sin(swing_bias);
                     Vec2 biased = {u.x * cb - u.y * sb, u.x * sb + u.y * cb};
                     look_ahead = (Vec2){proj.x + biased.x * 20.0, proj.y + biased.y * 20.0};
                 }
-                motion = steer_to_point(self, psi, look_ahead, &gear, gear,
+                motion = steer_to_point(self, use_hit ? hit_dir : psi, look_ahead, &gear, gear,
                                         plan->unstick ? plan->v_strike : (swing_strike ? env_double("ROBO_SWING_V", SWING_APPROACH_V) : CTRL_V_STRIKE),
                                         1.0, &arrived);
                 info.target = look_ahead;
 
-                if (swing_strike && b->swing_stage == 0 && (w->ball.valid || b->ball_mem.state == BALL_VISIBLE)) {
+                if (swing_strike && b->swing_stage == 0 && (w->ball.valid || b->ball_mem.state == BALL_VISIBLE || b->ball_mem.age < 0.3)) {
                     // Swinger shot: the ball is TOUCHING the comb (it has been pushed along) and we point along
                     // the shot: kick while still creeping forward
                     double ball_fwd = (ball.x - self.x) * cos(psi) + (ball.y - self.y) * sin(psi);
                     double ball_lat = -(ball.x - self.x) * sin(psi) + (ball.y - self.y) * cos(psi);
+                    // Heading gate scaled by the shot distance: the angle that still fits the scoring slot is larger up close (about 6 deg at 40 cm, 3 deg at 85 cm). env ROBO_SWING_HEAD fixes it.
+                    double shot_len = fmax(dist(ball, plan->aim_point), 10.0);
+                    double head_gate = clamp(0.7 * atan2(0.5 * GOAL_SCORE_WIDTH_CM - BALL_RADIUS_CM, shot_len), SWING_HEAD_MIN_RAD, SWING_HEAD_MAX_RAD);
+                    if (getenv("ROBO_SWING_HEAD")) head_gate = env_double("ROBO_SWING_HEAD", SWING_HEAD_RAD);
+                    // Start strict, relax when it is not going to get better: the ball often settles ~3 cm off-centre against a funnel beam, and a close, slightly worse kick beats pushing on and giving up.
+                    double lat_gate = env_double("ROBO_SWING_LAT", SWING_LAT_CM), relax = b->in_contact ? clamp((now - b->contact_t - 0.5) / 0.8, 0.0, 1.0) : 0.0;
+                    if (b->in_contact && fabs(self.x - field_inner_x(&f, 0)) < CTRL_CARRY_STOP_CM + 14.0) relax = 1.0;   // last chance before the goal-line brake
+                    lat_gate += relax * (SWING_LAT_RELAXED_CM - lat_gate);
+                    head_gate += relax * (SWING_HEAD_MAX_RAD - head_gate);
                     if (ball_fwd <= env_double("ROBO_SWING_TRIG_F", SWING_TRIGGER_F_CM) && ball_fwd >= SWING_TRIGGER_MIN_F_CM
-                        && fabs(ball_lat) <= SWING_LAT_CM
-                        && fabs(wrap(plan->approach_heading + swing_bias - psi)) <= env_double("ROBO_SWING_HEAD", SWING_HEAD_RAD)) {
+                        && fabs(ball_lat) <= lat_gate
+                        && fabs(wrap(plan->approach_heading + swing_bias - (use_hit ? hit_dir : psi))) <= head_gate) {
                         if (getenv("SWING_DBG")) {
                             fprintf(stderr, "SWINGFIRE t=%.3f f=%.1f l=%.1f head_err=%.1f v=%.1f kind=%d aim=(%.0f,%.0f) ball=(%.1f,%.1f) self=(%.1f,%.1f)\n",
                                     now, ball_fwd, ball_lat, wrap(plan->approach_heading - psi) * 57.3, b->last_motion.v, plan->kind,
@@ -1613,6 +1742,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                             b->kick_t = now;
                             b->kick_aim = plan->aim_point;
                             b->kick_head_err = wrap(plan->approach_heading - psi);
+                            b->kick_pred_dir = use_hit ? hit_dir : psi;
                             b->kick_have_launch = 0;
                             b->kick_have_prev = 0;
                         }
@@ -1622,7 +1752,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                 }
                 if (swing_strike && b->swing_carry_until > 0 && now >= b->swing_carry_until) {
                     b->swing_carry_until = 0;
-                    b->phase = PH_FOLLOW;
+                    b->phase = PHASE_FOLLOW;
                     b->phase_t = now;
                     motion = (Motion){0, 0};
                     break;
@@ -1633,7 +1763,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                 }
                 if (w->opp.valid && dist(self, w->opp.pos) < OPP_RADIUS_CM + BOT_RADIUS_CM - 3.0) {
                     // Do not ram the opponent
-                    b->phase = PH_FOLLOW;
+                    b->phase = PHASE_FOLLOW;
                     b->phase_t = now;
                     motion = (Motion){0, 0};
                     break;
@@ -1650,7 +1780,20 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                     }
                     int carry = carry_on && plan->kind == PLAN_DIRECT && !plan->reverse;
                     int release = 0;
-                    if (b->in_contact) {
+                    // SWINGER: pushing the ball along IS part of the shot. The old rule released 0.35 s after the first contact whether or not the swinger had fired, then stopped, re-planned with the ball at its
+                    // nose and BACKED AWAY to try again (yesterday's runs: 95 of 168 approaches ended with no kick, 93 of them then reversed). Keep going until the kick; give up only if the ball leaves the
+                    // funnel, their goal is close, or time is up. env ROBO_SWING_CARRYON=0 = old rule.
+                    static int carry_swing = -1;
+                    if (carry_swing < 0) {
+                        const char *env = getenv("ROBO_SWING_CARRYON");
+                        carry_swing = env ? (env[0] != '0') : 1;
+                    }
+                    int swing_carry = carry_swing && swing_strike;
+                    if (swing_carry && b->in_contact) {
+                        double bf = (ball.x - self.x) * cos(psi) + (ball.y - self.y) * sin(psi), bl = -(ball.x - self.x) * sin(psi) + (ball.y - self.y) * cos(psi);
+                        release = (w->ball.valid && (bf > 24.0 || bf < 3.0 || fabs(bl) > 9.0))
+                               || fabs(self.x - field_inner_x(&f, 0)) < CTRL_CARRY_STOP_CM || now - b->contact_t > SWING_CARRY_MAX_S;
+                    } else if (b->in_contact) {
                         if (plan->unstick && (plan->carry_dir.x != 0 || plan->carry_dir.y != 0)) {
                             // Carry the ball off the wall, then let it go
                             release = field_wall_dist(&f, ball) > UNSTICK_CARRY_CLEAR_CM || now - b->contact_t > UNSTICK_CARRY_MAX_S
@@ -1664,8 +1807,8 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                             release = ball_ahead > CTRL_CARRY_DETACH_CM || dist_to_goal < CTRL_CARRY_STOP_CM || now - b->contact_t > CTRL_CARRY_MAX_S;
                         }
                     }
-                    if (release || now - b->phase_t > CTRL_STRIKE_TIMEOUT_S + (carry ? CTRL_CARRY_MAX_S : 0.0)) {
-                        b->phase = PH_FOLLOW;
+                    if (release || now - b->phase_t > CTRL_STRIKE_TIMEOUT_S + (carry ? CTRL_CARRY_MAX_S : 0.0) + (swing_carry ? SWING_CARRY_MAX_S : 0.0)) {
+                        b->phase = PHASE_FOLLOW;
                         b->phase_t = now;
                     }
                 }
@@ -1673,7 +1816,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
             }
 
             // ======== FOLLOW: brief stop, then replan ========
-            case PH_FOLLOW:
+            case PHASE_FOLLOW:
                 motion = (Motion){0, 0};
                 if (now - b->phase_t > 0.25) b->have_plan = 0;   // replan from scratch
                 break;
@@ -1732,7 +1875,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                 int n_wp = plan_path(&f, self, pre, obstacles, n_obstacles, 12.0, wp, PLAN_MAX_WP, &path_len);
                 Vec2 target = n_wp > 0 ? wp[0] : pre;
                 int is_last = (n_wp <= 1);
-                motion = steer_to_point(self, psi, target, &gear, 0, CTRL_V_TRANSIT, is_last ? 7.0 : 3.0, &arrived);
+                motion = steer_to_point(self, psi, target, &gear, 0, env_double("ROBO_VTRANSIT", CTRL_V_TRANSIT), is_last ? 7.0 : 3.0, &arrived);
                 b->gear = gear;
                 info.target = target;
                 if ((arrived && is_last) || now - b->fallback_t > 6.0 || n_wp == 0) {
@@ -1791,8 +1934,8 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
             const char *env = getenv("ROBO_BALLCLEAR");
             ball_clear_on = !(env && env[0] == '0');
         }
-        int pushing = (b->phase == PH_STRIKE) || (info.fallback && b->fallback_phase == 1);
-        if (ball_clear_on && !pushing && !info.recovering
+        int pushing = (b->phase == PHASE_STRIKE) || (info.fallback && b->fallback_phase == 1);
+        if (ball_clear_on && !pushing && !tpath_driving && !info.recovering
             && (fabs(motion.v) > 1.0 || fabs(motion.w) > 0.05)                                                   // moving
             && (w->ball.valid || b->ball_mem.state == BALL_VISIBLE || (confident && b->ball_mem.age < 2.0))   // ball position known
             && dist(self, ball) < 60.0) {
@@ -1821,7 +1964,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
     }
 
     // ---- body-overlap reflex: if we are touching the opponent's body, back away from it (never sustain a head-to-side shove) ----
-    if (w->opp.valid && !info.recovering && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PH_STRIKE)) {
+    if (w->opp.valid && !info.recovering && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PHASE_STRIKE)) {
         double opp_dist = dist(self, w->opp.pos);
         if (opp_dist < OPP_RADIUS_CM + BOT_RADIUS_CM - 4.0) {
             double opp_ahead = (w->opp.pos.x - self.x) * w->self.heading.x + (w->opp.pos.y - self.y) * w->self.heading.y;
@@ -1834,12 +1977,12 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
     {
         Vec2 ahead = {self.x + w->self.heading.x * motion.v * 0.35, self.y + w->self.heading.y * motion.v * 0.35};
         double wall_ahead = field_wall_dist(&f, ahead), wall_now = field_wall_dist(&f, self);
-        double limit = (b->phase == PH_STRIKE || b->phase == PH_ALIGN) ? PLAN_STRIKE_WALL_MARGIN_CM : 12.0;
+        double limit = (b->phase == PHASE_STRIKE || b->phase == PHASE_ALIGN) ? PLAN_STRIKE_WALL_MARGIN_CM : 12.0;
         // A move that only grazes the wall (backing away from a ball along the wall: the 0.35 s look-ahead
         // point ends <1.5 cm closer) is not an approach: the old strict test froze the robot 25 s in the lab
         // (log 20261205_190606)
         if (fabs(motion.v) > 1.0 && wall_ahead < wall_now - (wall_now > limit - 4.0 ? 1.5 : 0.0)
-            && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PH_STRIKE && b->trap_stage == 0)) {
+            && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PHASE_STRIKE && b->trap_stage == 0)) {
             // Moving closer to a wall: cap the speed by the room left (stopping needs ~0.3 s of travel) but
             // never freeze while there is room: the robot may creep at >= 12 cm/s until its axle is within
             // `limit` of the wall. (The old rule zeroed the speed whenever the 0.35 s look-ahead point entered
@@ -1853,6 +1996,9 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
     }
 
     b->last_motion = motion;
+    b->cw_i = (b->cw_i + 1) % HIT_HIST;
+    b->cw_t[b->cw_i] = now;
+    b->cw_w[b->cw_i] = motion.w;
     mpc_observe(&b->mpc, now, motion, self_meas, psi_meas);
 
     // Divide by the achieved/sent ratios: compensates a wrong calibration constant
@@ -1863,7 +2009,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
     // own measurement (converges to sqrt of the true ratio).
     // clean = nothing is pushing on us: not recovering, not in contact/strike, no opponent within 45 cm, away from walls
     {
-        int clean = !info.recovering && now - b->last_override_t > 1.5 && b->phase != PH_STRIKE && b->phase != PH_FOLLOW
+        int clean = !info.recovering && now - b->last_override_t > 1.5 && b->phase != PHASE_STRIKE && b->phase != PHASE_FOLLOW
                  && !(w->opp.valid && dist(self, w->opp.pos) < 45.0) && field_wall_dist(&f, self) > 20.0;
         adapt_step(b, now, clean, self, psi, *out);
     }

@@ -175,6 +175,22 @@ int main(int argc, char **argv)
   // handler below) could have left port C's top/ball-roller motor still
   // spinning on the bot.
   BT_all_stop(1);
+
+  // Swinger arm: home it NOW, while the robot sits idle, not in the first second of play. Real logs (5 swinger runs, 17:20-22:37 on 2026-12-05) show the wheels barely moving for ~1.4 s at the start
+  // although the brain commands ~42 cm/s and the powers really are sent: the robot only passes 20 cm/s 0.52-0.60 s AFTER the first-frame arm-homing command ends (the same arm motor during/after kicks does
+  // NOT slow the wheels, so it is something about the first aux command of a run). Homing here moves that cost to idle time; the brain's own first-frame homing is switched off below.
+  // env ROBO_SWING_PREHOME=0 disables this (and the brain homes on its first frame again).
+  if (getenv("ROBOSOCCER_NO_BT") == NULL) {
+    const char *sw = getenv("ROBO_SWING"), *ph = getenv("ROBO_SWING_PREHOME");
+    if (sw && sw[0] != '0' && !(ph && ph[0] == '0')) {
+      fprintf(stderr, "[swinger] homing the arm before the run (idle) ...\n");
+      BT_motor_port_start((char)0x04, (char)25);   // SWINGER_PORT, same power/duration as the in-brain homing (SWING_RETURN_S 0.85 s)
+      usleep(900000);
+      BT_motor_port_stop((char)0x04, 1);
+      usleep(200000);
+      setenv("ROBO_SWING_HOME", "-1", 0);          // already homed: the brain must not do it again (an explicit ROBO_SWING_HOME from the user wins)
+    }
+  }
   signal(SIGINT, stop_everything_and_exit);
   signal(SIGTERM, stop_everything_and_exit);
 

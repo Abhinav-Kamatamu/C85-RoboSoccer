@@ -267,9 +267,31 @@
 #define SWING_CARRY_S             0.40   // keep driving this long after the kick command (BT latency ~0.2 s + arm travel): the ball must still be on the comb when the fingers arrive
 #define SWING_TRIGGER_F_CM        11.6   // swing when the ball centre is at most this far ahead of the (predicted) axle (comb face 7.4 + ball radius 3.5 = 10.9 when touching) ...
 #define SWING_TRIGGER_MIN_F_CM    6.0
-#define SWING_LAT_CM              4.5    // ... within this of the robot's axis ...
+// ---- time-optimal approach without pivots (tpath.c) ----
+#define CTRL_TPATH                0      // env ROBO_TPATH=1 replaces the waypoint/curve approach for direct and bank shots
+#define TPATH_V_FAST              45.0   // arc speeds (cm/s)
+#define TPATH_V_SLOW              28.0
+#define TPATH_V_REV               32.0
+#define TPATH_GATE_CM             26.0   // "ready to shoot": axle this far behind the ball on the shot line, facing it, moving forward
+#define TPATH_ENTRY_LAT_CM        5.5    // enter STRIKE only this close to the shot line; env ROBO_TPATH_LAT
+#define TPATH_GOAL_CM             5.0
+#define TPATH_GOAL_RAD            0.16
+#define TPATH_WALL_CM             12.5   // stay inside the wall-safety filter's band, or it would zero our commands
+#define TPATH_BALL_CM             21.0   // axle-to-ball keep-out: the funnel corners reach 17.3 cm, plus the ball radius
+#define TPATH_GEAR_HOLD_S         0.7    // minimum time in one gear
+#define TPATH_GEAR_COST_S         0.35   // cost of switching between forward and reverse
+#define SWING_CARRY_MAX_S         2.5    // after first contact, keep pushing this long at most while waiting for the kick gate
+#define SWING_HEAD_MIN_RAD        0.055  // distance-scaled kick heading gate: lower and upper bounds
+#define SWING_HEAD_MAX_RAD        0.13
+#define SWING_LAT_RELAXED_CM      4.5    // lateral gate after waiting / near the goal
+#define SWING_LAT_CM              2.0     // ... within this of the robot's axis ...
 #define SWING_AIM_BIAS_DEG        4.6    // swinger aim calibration: the robot must point this many degrees (+ = same sense as psi) BEYOND the shot direction for the ball to leave on it. Lab log 20261205_203541 (20 kicks): ball direction error = -6.4 deg - 1.4 x heading error (r = -0.75) -> offset = 6.4/1.4. PER ROBOT BUILD: re-measure with scripts/swing_bias.py after any change to the arm/funnel; env ROBO_SWING_BIAS_DEG
-#define SWING_HEAD_RAD            0.08   // ... and the heading within this of the shot direction
+#define CTRL_HIT_EST              1      // kick aiming on the predicted LAUNCH direction (soccer.c hit_direction); env ROBO_HIT_EST=0 = old (psi + swing bias)
+#define HIT_FIT_S                 0.35   // vision-heading line fit window (s)
+#define HIT_LEAD_S                0.28   // seconds of commanded turning still to happen before the ball is hit (measured command->ball motion 0.23 s)
+#define HIT_OFFSET_DEG            -3.1   // ball direction minus (heading fit + lead): -2.1 heading offset and -1.0 launch mean (71 kicks, 2026-12-05); adapts in play
+#define GOAL_SCORE_WIDTH_CM       20.0   // the part of the goal that COUNTS: the innermost slot at the back of the protrusion (user estimate 2026-12-06; the 40 cm mouth and its curved sides do not count). MEASURE. env ROBO_GOAL_SCORE_CM
+#define SWING_HEAD_RAD            0.07   // ... and the heading within this of the shot direction
 #define SWING_APPROACH_V          32.0   // final approach speed (cm/s)
 #define SWING_KICK_S              0.30
 #define SWING_RETURN_S            0.85\

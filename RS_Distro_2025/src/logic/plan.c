@@ -59,6 +59,15 @@ static double bank_speed_ratio2(double vn) {
     return e_tangent * e_tangent * (1.0 - vn * vn) + e_normal * e_normal * vn * vn;
 }
 
+// Half width of the part of the goal that COUNTS (the innermost slot), never wider than the physical mouth. env ROBO_GOAL_SCORE_CM=<full width> (40 = the old "whole mouth" assumption)
+static double score_half_width(const Field *f) {
+    static double width = -1;
+    if (width < 0) {
+        const char *env = getenv("ROBO_GOAL_SCORE_CM");
+        width = env && atof(env) > 1.0 ? atof(env) : GOAL_SCORE_WIDTH_CM;
+    }
+    return fmin(f->goal_half_width, 0.5 * width);
+}
 static double sigmoid(double x) { return 1.0 / (1.0 + exp(-x)); }
 static double dist(Vec2 a, Vec2 b) { return hypot(a.x - b.x, a.y - b.y); }
 
@@ -365,7 +374,7 @@ static void consider(const PlanIn *in, PlanKind kind, int reverse, Vec2 u, Vec2 
                 bank_extra_sigma = 0.08 * len2;
             }
             double sigma = (reverse ? PLAN_AIM_SIGMA_REV_RAD : PLAN_AIM_SIGMA_RAD) * fmax(total_len, 10.0) + 1.0 + bank_extra_sigma;
-            double half_width_eff = in->f.goal_half_width - BALL_RADIUS_CM - 1.0, aim_offset = aim.y - in->f.mid_y;
+            double half_width_eff = fmax(score_half_width(&in->f) - BALL_RADIUS_CM - 1.0, 1.0), aim_offset = aim.y - in->f.mid_y;
             double p_in = 0.5 * (erf((half_width_eff - aim_offset) / (sigma * 1.41421356))
                                - erf((-half_width_eff - aim_offset) / (sigma * 1.41421356)));
             cost += PLAN_MISS_COST_S * (1.0 - p_in);
@@ -495,7 +504,9 @@ int plan_shot(const PlanIn *in, Plan *out) {
 
     const Field *f = &in->f;
     double their_wall_x = field_inner_x(f, 0);
-    double aim_half_width = f->goal_half_width - BALL_RADIUS_CM - 2.0;
+    double aim_half_width = fmax(score_half_width(f) - BALL_RADIUS_CM - 2.0, 0.0);
+    // Direct shots aim at the BACK of the protrusion (where the goal counts), not at the mouth line: from an angle the ball keeps drifting sideways over the last `depth` cm
+    double their_back_x = their_wall_x + (their_wall_x < 0.5 * (f->min.x + f->max.x) ? -f->depth : f->depth);
     static const double aim_fractions[7] = {-0.85, -0.55, -0.25, 0.0, 0.25, 0.55, 0.85};
     int n_feasible = 0, n_cand = 0;
 
@@ -551,7 +562,7 @@ int plan_shot(const PlanIn *in, Plan *out) {
 
     // ---- direct shots, forward and reverse strikes ----
     for (int k = 0; k < 7 && !force_bank; k++) {
-        Vec2 aim = {their_wall_x, f->mid_y + aim_fractions[k] * aim_half_width};
+        Vec2 aim = {their_back_x, f->mid_y + aim_fractions[k] * aim_half_width};
         Vec2 to_aim = {aim.x - in->ball_pos.x, aim.y - in->ball_pos.y};
         double length = hypot(to_aim.x, to_aim.y);
         if (length < 1.0) continue;

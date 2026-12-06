@@ -16,7 +16,7 @@
 #include "mpc.h"
 #include "abfilter.h"
 
-typedef enum { PH_TRANSIT = 0, PH_ALIGN, PH_STRIKE, PH_FOLLOW } Phase;
+typedef enum { PHASE_TRANSIT = 0, PHASE_ALIGN, PHASE_STRIKE, PHASE_FOLLOW } Phase;
 
 // NOTE: the field order is the original one (only names and grouping comments changed), so the memory layout is unchanged.
 typedef struct {
@@ -34,7 +34,7 @@ typedef struct {
     double phase_t;               // time the current phase started
     int wp_index;                 // waypoint being driven to (waypoint driver)
     int gear;                     // +1 forward, -1 reverse
-    int align_ok;                 // consecutive aligned frames in PH_ALIGN
+    int align_ok;                 // consecutive aligned frames in PHASE_ALIGN
     Vec2 strike_ball_start;       // ball position when the strike started (contact = it moved)
     int in_contact;
     double contact_t;
@@ -102,6 +102,13 @@ typedef struct {
     int swing_out;                // power to send when swing_new (modes.c sends it to the swinger motor)
     int swing_new;
     double swing_t, swing_carry_until;
+#define HIT_HIST 24
+    // heading history for the launch-direction estimate (hit_direction): raw vision heading and commanded turn rate
+    double vh_t[HIT_HIST], vh_psi[HIT_HIST], cw_t[HIT_HIST], cw_w[HIT_HIST];
+    int vh_i, cw_i, hit_off_init;
+    double hit_off_deg, kick_pred_dir;
+    int tp_gear;            // time-optimal planner: committed gear (+1/-1) and since when
+    double tp_gear_t;
 
     Vec2 plan_opp;                // opponent position the plan was made for
     Vec2 clear_ref;               // ball-clear watchdog: where the robot was when the filter started overriding
