@@ -23,6 +23,7 @@ typedef struct {
     Plan plan; int have_plan; Vec2 plan_ball; double plan_cost, plan_t;
     Phase phase; double phase_t; int wp_i, gear, align_ok;
     Vec2 strike_ball0; int contact; double contact_t;
+    int trap_stage, trap_mid, trap_flick; double trap_sign, trap_target, trap_t, trap_prog_d, trap_prog_t, trap_last_psi, trap_turn_t;
     Vec2 path[PLAN_MAX_WP + 12]; int npath, seg, curve_ok; double path_ext, path_rem; int orb_sign, rev_in, rev_from;   // orb_sign: latched orbit direction of the vector field (+1/-1, 0 = not chosen)   // smooth approach path (self -> waypoints -> gate -> strike pose), followed with a leading carrot point
     Vec2 stall_ref; double stall_t0, recover_until; double stall_heading;
     double last_self_t; Motion last_motion;
