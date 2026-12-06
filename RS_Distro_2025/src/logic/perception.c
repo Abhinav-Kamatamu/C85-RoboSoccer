@@ -10,14 +10,22 @@
 
 static double g_last_cmd_v = 0;
 void perception_set_last_cmd_v(double v) { g_last_cmd_v = v; }
-// Sign of the commanded motion for the heading check, but only once that sign has been steady for HEADING_CMD_STEADY_S. 2026-12-04, from a real log: right after the brain reverses direction the
-// robot is still moving the old way (delay + lag, 0.3-0.5 s), so velocity "disagreed" with the NEW command for >5 frames and the heading sign flipped; the brain then reversed again, and so on
-// (179 flips in a 440 s run; the robot ran to the field edge at 50 cm/s while flip-flopping). Gating on steady commands cuts that to 16 on the same log (scripts/heading_sim.py).
+// Sign of the commanded motion for the heading check, but only once that sign
+// has been steady for HEADING_CMD_STEADY_S.
+// 2026-12-04, from a real log: right after the brain reverses direction the
+// robot is still moving the old way (delay + lag, 0.3-0.5 s), so velocity
+// "disagreed" with the NEW command for >5 frames and the heading sign flipped;
+// the brain then reversed again, and so on (179 flips in a 440 s run; the robot
+// ran to the field edge at 50 cm/s while flip-flopping). Gating on steady
+// commands cuts that to 16 on the same log (scripts/heading_sim.py).
 static double heading_cmd_scale(double now) {
-    static double sign = 0, since = -1e9;
-    double s = (fabs(g_last_cmd_v) >= HEADING_CMD_V_MIN_CMPS) ? (g_last_cmd_v > 0 ? 1.0 : -1.0) : 0.0;
-    if (s != sign) { sign = s; since = now; }
-    return (now - since >= HEADING_CMD_STEADY_S) ? sign : 0.0;
+    static double steady_sign = 0, steady_since = -1e9;
+    double cmd_sign = (fabs(g_last_cmd_v) >= HEADING_CMD_V_MIN_CMPS) ? (g_last_cmd_v > 0 ? 1.0 : -1.0) : 0.0;
+    if (cmd_sign != steady_sign) {
+        steady_sign = cmd_sign;
+        steady_since = now;
+    }
+    return (now - steady_since >= HEADING_CMD_STEADY_S) ? steady_sign : 0.0;
 }
 
 // Gyro debug state for world_log_frame() - file-scope (not function-local
@@ -145,24 +153,39 @@ static int self_flip_streak = 0;
 // entirely for this one foundational moment. id_bot() itself is starter
 // code marked DO NOT CHANGE, so this lives here instead and gets called
 // from roboAI.c right after self-ID completes.
-// Last known self position (cm) and pixel scale, kept so perception_force_self_heading() can apply the inward-start rule (set in world_from_ai).
-static Vec2 g_self_pos_cm = {0, 0}; static double g_ppc_x = 0, g_ppc_y = 0; static int g_have_self_pos = 0;
+
+// Last known self position (cm) and pixel scale, kept so
+// perception_force_self_heading() can apply the inward-start rule (set in world_from_ai).
+static Vec2 g_self_pos_cm = {0, 0};
+static double g_px_per_cm_x = 0, g_px_per_cm_y = 0;
+static int g_have_self_pos = 0;
+
 void perception_force_self_heading(Vec2 heading) {
     if (vec2_len(heading) > 1e-6) {
-        // 2026-12-04: the heading handed over by id_bot()'s check uses the blob's motion vector, but the 5-frame nudge usually ends before the robot has visibly moved
-        // (command delay ~0.12 s), so that sign is a coin flip - and it OVERWROTE the inward-start prior seeded in world_from_ai (found in the logs: in 5 of 6 ident runs
-        // started away from a corner the logged heading pointed at the TAIL for the whole run; the Dec 3 logs, before the prior existed, were mostly right).
-        // Rule (user): at the start we always face inward. When that rule is decisive at the current position it wins over the raw sign.
-        if (g_have_self_pos && g_ppc_x > 0 && g_ppc_y > 0) {
-            Vec2 raw_cm = {heading.x / g_ppc_x, heading.y / g_ppc_y};
+        // 2026-12-04: the heading handed over by id_bot()'s check uses the
+        // blob's motion vector, but the 5-frame nudge usually ends before the
+        // robot has visibly moved (command delay ~0.12 s), so that sign is a
+        // coin flip - and it OVERWROTE the inward-start prior seeded in
+        // world_from_ai (found in the logs: in 5 of 6 ident runs started away
+        // from a corner the logged heading pointed at the TAIL for the whole
+        // run; the Dec 3 logs, before the prior existed, were mostly right).
+        // Rule (user): at the start we always face inward. When that rule is
+        // decisive at the current position it wins over the raw sign.
+        if (g_have_self_pos && g_px_per_cm_x > 0 && g_px_per_cm_y > 0) {
+            Vec2 raw_cm = {heading.x / g_px_per_cm_x, heading.y / g_px_per_cm_y};
             Vec2 centre = {field_w_cm() / 2.0, field_h_cm() / 2.0};
-            Vec2 seed = heading_seed_inward(raw_cm, g_self_pos_cm, centre, HEADING_INWARD_MIN_COS, HEADING_INWARD_MIN_DIST_CM);
+            Vec2 seed = heading_seed_inward(raw_cm, g_self_pos_cm, centre,
+                                            HEADING_INWARD_MIN_COS, HEADING_INWARD_MIN_DIST_CM);
             if (vec2_len(seed) > 1e-6) {
                 int agrees = vec2_dot(seed, vec2_normalize(raw_cm)) > 0;
-                fprintf(stderr, "[heading] start rule (face inward) decides the heading sign; self-ID's own sign %s it\n", agrees ? "agreed with" : "DISAGREED with (overridden)");
-                self_last_heading = seed; self_flip_streak = 0; return;
+                fprintf(stderr, "[heading] start rule (face inward) decides the heading sign; self-ID's own sign %s it\n",
+                        agrees ? "agreed with" : "DISAGREED with (overridden)");
+                self_last_heading = seed;
+                self_flip_streak = 0;
+                return;
             }
-            fprintf(stderr, "[heading] start rule not decisive here (near the centre or sideways): keeping self-ID's sign - the motion check will correct it after the first drive\n");
+            fprintf(stderr, "[heading] start rule not decisive here (near the centre or sideways): "
+                            "keeping self-ID's sign - the motion check will correct it after the first drive\n");
         }
         self_last_heading = vec2_normalize(heading);
         self_flip_streak = 0;
@@ -224,23 +247,34 @@ void world_from_ai(struct RoboAI *ai, int sx, int sy, double now, World *out) {
     static double peak_cmd_v = 0.0;
     static double peak_t = -1.0;
     {
-        double dtp = (peak_t < 0) ? 0.0 : fmax(0.0, now - peak_t);
+        double dt_peak = (peak_t < 0) ? 0.0 : fmax(0.0, now - peak_t);
         peak_t = now;
-        peak_cmd_v = fmax(fabs(g_last_cmd_v), peak_cmd_v - 90.0 * dtp);
+        peak_cmd_v = fmax(fabs(g_last_cmd_v), peak_cmd_v - 90.0 * dt_peak);   // decays at 90 cm/s per second
     }
     double self_max_speed = fmin(MAX_PLAUSIBLE_SPEED_CMPS,
                                   fmax(50.0, peak_cmd_v * 1.5 + 25.0));
-    // Start-of-game prior: fix_heading_sign() has NO prior on the very first call (last_good = {0,0}) and just takes the
-    // blob axis as-is, a coin flip (a bad first sign stayed 180 deg backward for a whole match on 2026-12-03). If there is
-    // no committed heading yet, seed it from the inward-facing start rule; the normal velocity-disagreement debounce
-    // (and perception_force_self_heading after self-ID) can still flip it if the first real motion contradicts it.
-    if (self_seen && ai->st.self) { g_self_pos_cm = (Vec2){ai->st.self->cx / px_per_cm_x, ai->st.self->cy / px_per_cm_y}; g_ppc_x = px_per_cm_x; g_ppc_y = px_per_cm_y; g_have_self_pos = 1; }
+    // Start-of-game prior: fix_heading_sign() has NO prior on the very first
+    // call (last_good = {0,0}) and just takes the blob axis as-is, a coin flip
+    // (a bad first sign stayed 180 deg backward for a whole match on
+    // 2026-12-03). If there is no committed heading yet, seed it from the
+    // inward-facing start rule; the normal velocity-disagreement debounce (and
+    // perception_force_self_heading after self-ID) can still flip it if the
+    // first real motion contradicts it.
+    if (self_seen && ai->st.self) {
+        g_self_pos_cm = (Vec2){ai->st.self->cx / px_per_cm_x, ai->st.self->cy / px_per_cm_y};
+        g_px_per_cm_x = px_per_cm_x;
+        g_px_per_cm_y = px_per_cm_y;
+        g_have_self_pos = 1;
+    }
     if (self_seen && vec2_len(self_last_heading) < 1e-6) {
         Vec2 raw_cm = {ai->st.sdx / px_per_cm_x, ai->st.sdy / px_per_cm_y};
         Vec2 pos_cm = {ai->st.self->cx / px_per_cm_x, ai->st.self->cy / px_per_cm_y};
         Vec2 centre = {field_w_cm() / 2.0, field_h_cm() / 2.0};
         Vec2 seed = heading_seed_inward(raw_cm, pos_cm, centre, HEADING_INWARD_MIN_COS, HEADING_INWARD_MIN_DIST_CM);
-        if (vec2_len(seed) > 1e-6) { self_last_heading = seed; self_flip_streak = 0; }
+        if (vec2_len(seed) > 1e-6) {
+            self_last_heading = seed;
+            self_flip_streak = 0;
+        }
     }
     fill_agent(
         &out->self, self_seen,

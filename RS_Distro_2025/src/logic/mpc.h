@@ -21,28 +21,44 @@
 #define MPC_RING 24
 
 typedef struct {
-    int inited; double t_prev;
+    int inited;
+    double t_prev;                   // time the model was last advanced to
     double v, w;                     // modelled achieved speed / turn rate at time t_prev
-    double cmd_t[MPC_RING]; Motion cmd[MPC_RING]; int cn, ci;   // ring of commands actually sent (time, motion)
+
+    // Ring of commands actually sent (time, motion)
+    double cmd_t[MPC_RING];
+    Motion cmd[MPC_RING];
+    int cmd_count, cmd_next;
+
     Motion last;                     // previous output of mpc_step (for the anti-chatter term)
-       // previous best command pair: re-offered as a candidate with a bonus (commitment: no flip-flopping between equal-cost choices)
-    double psi_prev; int have_psi;   // for the measured turn rate
+    double psi_prev;                 // for the measured turn rate
+    int have_psi;
 } MpcState;
 
 typedef struct {
     Field f;
-    Vec2 self; double psi;           // axle pose
+    Vec2 self;
+    double psi;                      // axle pose
     Vec2 ball, push_dir, strike_pos; // shot geometry from the planner
     Vec2 ball_vel;                   // measured ball velocity (used for the ball-body hazard only; the shot line stays the planned one)
-    int opp_valid; Vec2 opp_pos, opp_vel;
+    int opp_valid;
+    Vec2 opp_pos, opp_vel;
 } MpcIn;
 
-typedef struct { int ok; int ready; double cost; double lat_cm, head_rad, along_cm; Vec2 guide; int n_guide; double v_cmd; } MpcOut;
+typedef struct {
+    int ok;                          // 0 = no usable route
+    int ready;                       // currently in the strike-ready state
+    double cost;
+    double lat_cm, head_rad, along_cm;   // pose relative to the shot line
+    Vec2 guide;                      // first route waypoint
+    int n_guide;                     // number of route waypoints
+    double v_cmd;
+} MpcOut;
 
 void mpc_reset(MpcState *s);
 // tell the controller what was actually commanded this frame (after every override/safety filter), so the delay model stays right in every phase
 void mpc_observe(MpcState *s, double now, Motion executed, Vec2 pos, double psi);
-// returns the command for this frame. out->ok = 0 means "no usable route" (the caller falls back to the waypoint controller).
+// Returns the command for this frame. out->ok = 0 means "no usable route" (the caller falls back to the waypoint controller).
 Motion mpc_step(MpcState *s, const MpcIn *in, double now, MpcOut *out);
 
 // pose after the command delay (measured pose advanced through the commands in flight)
