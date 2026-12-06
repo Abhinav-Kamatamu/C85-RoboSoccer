@@ -335,5 +335,14 @@ static inline double field_h_cm(void) {
 #define DEF_SHOT_FALLBACK_CM      24.0   // fallback guard point in front of the mouth
 #define DEF_SHOT_HOLD_S           0.4    // shot considered over this long after the last shot frame
 #define DEF_SHOT_GUARD_MAX_S      2.5
+#define DEF_AIM_HYST              1.5    // the aim angle must exceed limit * this to count as "no longer aimed"
+#define DEF_EXIT_DEBOUNCE_S       0.30   // the reason to defend must be gone this long before returning to IDLE
+#define DEF_AVOID_PAD_CM          3.0    // extra clearance around the opponent while running to a point
+#define DEF_SHOT_LINE_CM          35.0   // shot-guard defence line: this far in front of the end wall
+#define DEF_SHOT_MIN_STANDOFF_CM  20.0   // do not move along x if the ball is nearer than this
+#define DEF_SHOT_ARRIVE_CM        7.0
+#define DEF_ENTRY_CONFIRM_S       0.15   // a new INTERCEPT/RAM candidate must persist this long before we commit (one-frame blips)
+#define DEF_HOLD_MAX_S            4.0    // holding the line this long without a TAKE_BALL: yield to the normal logic
+#define DEF_BLOCK_COOLDOWN_S      3.0    // after an INTERCEPT/HOLD timeout, no re-entry for this long
 
 #endif

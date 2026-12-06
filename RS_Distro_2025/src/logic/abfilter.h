@@ -91,9 +91,10 @@ static inline Vec2 ab_core(AbFilter *f, double now, int valid, Vec2 meas, Vec2 *
     double blend = (innovation_len - AB_GATE_LO_CM) / (AB_GATE_HI_CM - AB_GATE_LO_CM);
     blend = blend < 0 ? 0 : (blend > 1 ? 1 : blend);
     double alpha = AB_ALPHA + blend * (AB_ALPHA_MAN - AB_ALPHA);
-    // Beta is defined per 30 fps frame (beta/dt with beta scaled by dt*30 = 30*beta):
-    // converts the innovation (cm) to a velocity correction (cm/s)
-    double beta = (AB_BETA + blend * (AB_BETA_MAN - AB_BETA)) * 30.0;
+    // Beta is a per-frame gain: the velocity correction is beta * innovation / dt. (It used to be
+    // beta * 30, which is only right at 30 fps: at the ~12 fps the camera really delivers the manoeuvre
+    // gain became > 2 per frame, unstable, and the ball velocity flipped sign by +-150 cm/s every frame.)
+    double beta = (AB_BETA + blend * (AB_BETA_MAN - AB_BETA)) / (dt > 0.01 ? dt : 0.01);
 
     f->pos.x = predicted.x + alpha * innovation.x;
     f->pos.y = predicted.y + alpha * innovation.y;

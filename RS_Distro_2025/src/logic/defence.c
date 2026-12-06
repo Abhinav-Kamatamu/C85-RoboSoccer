@@ -1,8 +1,11 @@
 #include "defence.h"
 #include "config.h"
 #include "steer.h"
+#include "plan.h"
 #include <math.h>
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 // ============================================================================
 // Per-frame context
@@ -23,7 +26,7 @@ typedef struct {
     int zone_self, zone_ball, zone_opp;     // 1 (theirs) .. 3 (ours)
     double ratio;                           // ball_to_opp / ball_to_us
     int gate_start, gate_keep;              // master gate without / with hysteresis
-    int aimed;                              // opponent heading points at our goal
+    int aimed, aimed_keep;                  // opponent heading points at our goal (start / keep thresholds)
     int we_nearer_goal;                     // we are closer to our goal than the opponent
     double ball_gap;                        // ball surface to opponent surface (cm)
     int shot;                               // confirmed shot toward our goal
@@ -117,6 +120,7 @@ static void build_context(DefenceFsm *d, const World *w, const Field *f, double 
             double angle_deg = acos(clampd(c, -1.0, 1.0)) * 180.0 / M_PI;
             double limit = pick_by_zone(C.zone_opp, DEF_AIM_DEG_Z1, DEF_AIM_DEG_Z2, DEF_AIM_DEG_Z3);
             C.aimed = angle_deg < limit;
+            C.aimed_keep = angle_deg < limit * DEF_AIM_HYST;
         }
     }
 
@@ -149,6 +153,10 @@ static int choose_entry(int keep) {
         if (C.zone_self == 3) {
             // Both in our third: defend in between whatever way the opponent faces, if we are nearer the goal
             if (C.we_nearer_goal) {
+                if (C.now < C.d->block_cooldown_until) {
+                    g_reason = "block cooldown";
+                    return DEF_IDLE;
+                }
                 g_reason = "both in Z3, we are nearer the goal";
                 return DEF_INTERCEPT;
             }
@@ -162,7 +170,11 @@ static int choose_entry(int keep) {
         g_reason = "opponent in Z3, we are in Z1/Z2";
         return DEF_RAM;
     }
-    if (C.aimed) {
+    if (keep ? C.aimed_keep : C.aimed) {
+        if (C.now < C.d->block_cooldown_until) {
+            g_reason = "block cooldown";
+            return DEF_IDLE;
+        }
         g_reason = "opponent aimed at our goal";
         return DEF_INTERCEPT;
     }
@@ -191,8 +203,9 @@ static Vec2 block_line_point(void) {
                       : (Vec2){C.f.own_at_low_x ? 1.0 : -1.0, 0.0};
 
     double s_max = L - (OPP_RADIUS_CM + BOT_RADIUS_CM + DEF_OPP_CLEAR_CM);
+    double s_lo = fmin(DEF_MIN_GOAL_STANDOFF_CM, fmax(s_max, 0.0));
     double best_s = -1, best_slack_s = -1, best_slack = -1e9;
-    for (double s = DEF_MIN_GOAL_STANDOFF_CM; s <= s_max; s += DEF_BLOCK_SCAN_STEP_CM) {
+    for (double s = s_lo; s <= s_max; s += DEF_BLOCK_SCAN_STEP_CM) {
         Vec2 p = {C.goal.x + u.x * s, C.goal.y + u.y * s};
         if (!field_robot_ok(&C.f, p, DEF_BLOCK_WALL_MARGIN_CM) || zone_of(&C.f, p) != 3) continue;
         double opp_time = fmax(0.0, dist2(C.opp, p) - OPP_RADIUS_CM) / C.opp_speed;
@@ -201,7 +214,13 @@ static Vec2 block_line_point(void) {
         if (slack > best_slack) { best_slack = slack; best_slack_s = s; }
     }
     double s = best_s >= 0 ? best_s : best_slack_s;
-    if (s < 0) s = fmax(DEF_MIN_GOAL_STANDOFF_CM, fmin(s_max, DEF_BLOCK_FALLBACK_CM));   // nothing valid: stay close to the mouth
+    if (s < 0) {
+        // Nothing valid. When the opponent is already near our mouth there is no room to stand clear of it:
+        // take the point just touching clearance in front of it (never inside its body, which the
+        // body-overlap reflex would fight), otherwise stay near the mouth.
+        double touching = L - (OPP_RADIUS_CM + BOT_RADIUS_CM + 2.0);
+        s = touching < DEF_MIN_GOAL_STANDOFF_CM ? fmax(touching, 0.0) : fmin(s_max, DEF_BLOCK_FALLBACK_CM);
+    }
 
     Vec2 p = {C.goal.x + u.x * s, C.goal.y + u.y * s};
     // Keep it in the robot-playable box
@@ -219,28 +238,58 @@ static Vec2 block_line_point(void) {
     return p;
 }
 
-// Where to stand against a shot: the first point on the ball's path we can reach before the ball does
+// Where to stand against a shot: on the ball's path, on a defence line a fixed distance in front of the mouth
+// (or where we already are if we are between that line and the ball), so the point only slides sideways with the
+// path instead of jumping around as the ball approaches.
 static Vec2 shot_guard_point(void) {
     double eta = 0, y_cross = C.f.mid_y;
-    if (!ball_is_shot(&C, &eta, &y_cross)) eta = 0;
-
-    if (eta > 0) {
-        Vec2 last_ok = {0, 0};
-        int have_last = 0;
-        for (double t = 0.0; t <= eta; t += DEF_SHOT_SCAN_STEP_S) {
-            Vec2 p = {C.ball.x + C.ball_vel.x * t, C.ball.y + C.ball_vel.y * t};
-            if (!field_robot_ok(&C.f, p, DEF_SHOT_WALL_MARGIN_CM)) continue;
-            last_ok = p;
-            have_last = 1;
-            if (our_time_to(p) + DEF_SHOT_REACH_MARGIN_S <= t) return p;      // we can be there before the ball
-        }
-        if (have_last) return last_ok;                      // cannot make it: stand as close to the mouth as possible
-    }
-    // Fallback: just in front of the mouth, level with the ball
     double inward = C.f.own_at_low_x ? 1.0 : -1.0;
-    Vec2 p = {field_inner_x(&C.f, 1) + inward * DEF_SHOT_FALLBACK_CM,
-              clampd(C.ball.y, C.f.mid_y - C.f.goal_half_width, C.f.mid_y + C.f.goal_half_width)};
+    double x_line = field_inner_x(&C.f, 1) + inward * DEF_SHOT_LINE_CM;
+
+    Vec2 p;
+    if (ball_is_shot(&C, &eta, &y_cross) && fabs(C.ball_vel.x) > 1e-6) {
+        // Stay where we are along x if that is already in front of the line and not past the ball
+        double x = x_line;
+        double ahead_of_line = (C.self.x - x_line) * inward;
+        double behind_ball = (C.ball.x - C.self.x) * inward;
+        if (ahead_of_line > 0 && behind_ball > DEF_SHOT_MIN_STANDOFF_CM) x = C.self.x;
+        double t = (x - C.ball.x) / C.ball_vel.x;
+        p = (Vec2){x, C.ball.y + C.ball_vel.y * t};
+    } else {
+        p = (Vec2){x_line, clampd(C.ball.y, C.f.mid_y - C.f.goal_half_width, C.f.mid_y + C.f.goal_half_width)};
+    }
+    p.x = clampd(p.x, C.f.min.x + C.f.depth + DEF_BLOCK_BOX_MARGIN_CM, C.f.max.x - C.f.depth - DEF_BLOCK_BOX_MARGIN_CM);
+    p.y = clampd(p.y, C.f.min.y + DEF_BLOCK_BOX_MARGIN_CM, C.f.max.y - DEF_BLOCK_BOX_MARGIN_CM);
+
+    // Smooth so a noisy velocity does not make the target twitch
+    DefenceFsm *d = C.d;
+    if (d->have_target) {
+        p.x = DEF_TARGET_SMOOTH * p.x + (1.0 - DEF_TARGET_SMOOTH) * d->target.x;
+        p.y = DEF_TARGET_SMOOTH * p.y + (1.0 - DEF_TARGET_SMOOTH) * d->target.y;
+    }
+    d->target = p;
+    d->have_target = 1;
     return p;
+}
+
+// Drive toward `target` around the opponent (and the ball) via the visibility-graph path, so the full-speed run
+// never sweeps through the opponent's body (which the body-overlap reflex then fights).
+static Motion steer_around(Vec2 target, int avoid_ball, int lock_gear, double v_max, double stop_r, int *arrived) {
+    PlanCircle obstacles[2];
+    int n_obstacles = 0;
+    if (avoid_ball) obstacles[n_obstacles++] = (PlanCircle){C.ball, BALL_RADIUS_CM + BOT_RADIUS_CM + 3.0};
+    if (C.opp_valid) obstacles[n_obstacles++] = (PlanCircle){C.opp, OPP_RADIUS_CM + BOT_RADIUS_CM + DEF_AVOID_PAD_CM};
+
+    Vec2 wp[PLAN_MAX_WP];
+    double path_len;
+    int n_wp = plan_path(&C.f, C.self, target, obstacles, n_obstacles, 12.0, wp, PLAN_MAX_WP, &path_len);
+    Vec2 next = n_wp > 0 ? wp[0] : target;
+    int is_last = (n_wp <= 1);
+    int reached = 0;
+    Motion m = steer_to_point(C.self, C.psi, next, &C.d->gear, lock_gear, v_max, is_last ? stop_r : 3.0, &reached);
+    if (arrived) *arrived = reached && is_last;
+    C.d->steer_point = next;
+    return m;
 }
 
 static Motion face_ball(void) {
@@ -259,13 +308,31 @@ static SkillStatus run_idle(World *w, Motion *out) {
 }
 static int next_idle(World *w, SkillStatus s, double t) {
     (void)w; (void)s; (void)t;
-    return choose_entry(0);
+    DefenceFsm *d = C.d;
+    int candidate = choose_entry(0);
+    if (candidate == DEF_IDLE || candidate == DEF_SHOT_GUARD) {          // shots are never delayed
+        d->entry_cand = 0;
+        return candidate;
+    }
+    // The same candidate must persist briefly (opponent visibility / heading flicker causes one-frame blips)
+    if (d->entry_cand != candidate) {
+        d->entry_cand = candidate;
+        d->entry_since = C.now;
+    }
+    if (C.now - d->entry_since < DEF_ENTRY_CONFIRM_S) return DEF_IDLE;
+    return candidate;
 }
 
 // Common exit logic for the states that hold the line: returns a new state id or -1 to stay
 static int leave_to(double t_in_state, int target_state) {
     if (target_state == DEF_SHOT_GUARD) return DEF_SHOT_GUARD;          // never delayed
     if (t_in_state < DEF_MIN_DWELL_S) return -1;                          // anti-flicker
+    if (target_state == DEF_IDLE) {
+        // The reason to defend must be gone for a short while before we really stop (noisy heading / ratio)
+        C.d->lost_touched = 1;
+        if (C.d->lost_since <= 0) C.d->lost_since = C.now;
+        if (C.now - C.d->lost_since < DEF_EXIT_DEBOUNCE_S) return -1;
+    }
     return target_state;
 }
 
@@ -274,7 +341,7 @@ static SkillStatus run_intercept(World *w, Motion *out) {
     (void)w;
     Vec2 target = block_line_point();
     int arrived = 0;
-    *out = steer_to_point(C.self, C.psi, target, &C.d->gear, 0, DEF_V_MAX_CMPS, DEF_ARRIVE_CM, &arrived);
+    *out = steer_around(target, 1, 0, DEF_V_MAX_CMPS, DEF_ARRIVE_CM, &arrived);
     return arrived ? SKILL_DONE : SKILL_RUNNING;
 }
 static int next_intercept(World *w, SkillStatus s, double t) {
@@ -285,7 +352,11 @@ static int next_intercept(World *w, SkillStatus s, double t) {
         if (go >= 0) return go;
     }
     if (s == SKILL_DONE) { g_reason = "on the line"; return DEF_HOLD; }
-    if (t > DEF_INTERCEPT_MAX_S) { g_reason = "intercept timeout"; return DEF_IDLE; }
+    if (t > DEF_INTERCEPT_MAX_S) {
+        C.d->block_cooldown_until = C.now + DEF_BLOCK_COOLDOWN_S;
+        g_reason = "intercept timeout";
+        return DEF_IDLE;
+    }
     return DEF_INTERCEPT;
 }
 
@@ -298,7 +369,7 @@ static SkillStatus run_hold(World *w, Motion *out) {
         return SKILL_DONE;                                // blocking the line of sight
     }
     int arrived = 0;
-    *out = steer_to_point(C.self, C.psi, target, &C.d->gear, 0, DEF_V_MAX_CMPS, DEF_ARRIVE_CM, &arrived);
+    *out = steer_around(target, 1, 0, DEF_V_MAX_CMPS, DEF_ARRIVE_CM, &arrived);
     return SKILL_RUNNING;
 }
 static int next_hold(World *w, SkillStatus s, double t) {
@@ -307,6 +378,12 @@ static int next_hold(World *w, SkillStatus s, double t) {
     if (entry != DEF_INTERCEPT && entry != DEF_HOLD) {
         int go = leave_to(t, entry);
         if (go >= 0) return go;
+    }
+    // Holding for too long (e.g. the opponent just sits on the ball): give the normal attack logic a turn
+    if (t > DEF_HOLD_MAX_S) {
+        C.d->block_cooldown_until = C.now + DEF_BLOCK_COOLDOWN_S;
+        g_reason = "hold timeout";
+        return DEF_IDLE;
     }
     // Line blocked and the ball is loose enough to take
     if (s == SKILL_DONE && t > DEF_HOLD_TAKE_DELAY_S && C.ball_valid && C.ball_gap >= DEF_GRAB_GAP_CM) {
@@ -321,7 +398,8 @@ static SkillStatus run_take_ball(World *w, Motion *out) {
     (void)w;
     C.d->pushing = 1;
     int arrived = 0;
-    *out = steer_to_point(C.self, C.psi, C.ball, &C.d->gear, 1, DEF_V_TAKE_CMPS, DEF_TAKE_ARRIVE_CM, &arrived);
+    // Around the opponent, straight at the ball (it is the target, so it is not an obstacle)
+    *out = steer_around(C.ball, 0, 1, DEF_V_TAKE_CMPS, DEF_TAKE_ARRIVE_CM, &arrived);
     if (dist2(C.self, C.ball) < DEF_TAKE_DONE_CM) return SKILL_DONE;                  // we have it
     if (C.ball_gap < DEF_TAKE_LOST_FRAC * DEF_GRAB_GAP_CM) return SKILL_FAILED;                      // the opponent got to it first
     return SKILL_RUNNING;
@@ -332,7 +410,10 @@ static int next_take_ball(World *w, SkillStatus s, double t) {
     if (entry == DEF_SHOT_GUARD) return DEF_SHOT_GUARD;
     if (s == SKILL_DONE) { g_reason = "ball taken"; return DEF_IDLE; }
     if (s == SKILL_FAILED) { g_reason = "opponent reached the ball"; return DEF_HOLD; }
-    if (entry == DEF_IDLE && t >= DEF_MIN_DWELL_S) return DEF_IDLE;
+    if (entry == DEF_IDLE) {
+        int go = leave_to(t, entry);
+        if (go >= 0) return go;
+    }
     if (t > DEF_TAKE_MAX_S) { g_reason = "take-ball timeout"; return DEF_HOLD; }
     return DEF_TAKE_BALL;
 }
@@ -361,7 +442,10 @@ static int next_ram(World *w, SkillStatus s, double t) {
         g_reason = s == SKILL_DONE ? "rammed" : "ram timeout";
         return DEF_IDLE;
     }
-    if (entry == DEF_IDLE && t >= DEF_MIN_DWELL_S) return DEF_IDLE;
+    if (entry == DEF_IDLE) {
+        int go = leave_to(t, entry);
+        if (go >= 0) return go;
+    }
     return DEF_RAM;
 }
 
@@ -370,7 +454,7 @@ static SkillStatus run_shot_guard(World *w, Motion *out) {
     (void)w;
     Vec2 target = shot_guard_point();
     int arrived = 0;
-    *out = steer_to_point(C.self, C.psi, target, &C.d->gear, 0, DEF_V_MAX_CMPS, DEF_ARRIVE_CM, &arrived);
+    *out = steer_to_point(C.self, C.psi, target, &C.d->gear, 0, DEF_V_MAX_CMPS, DEF_SHOT_ARRIVE_CM, &arrived);
     if (arrived) *out = face_ball();
     return (C.now - C.d->shot_last_t > DEF_SHOT_HOLD_S) ? SKILL_DONE : SKILL_RUNNING;
 }
@@ -426,13 +510,17 @@ int defence_step(DefenceFsm *d, const World *w, const Field *f, double opp_speed
     if (!state) return 0;
     g_reason = "";
     if (state->run) status = state->run(&wc, &motion);
+    d->lost_touched = 0;
     int next_id = state->next(&wc, status, C.now - d->since);
+    if (!d->lost_touched) d->lost_since = 0;
 
     if (next_id != d->state) {
         fsm_log_transition(DEFENCE_TABLE, DEFENCE_COUNT, d->state, next_id, C.now, g_reason);
         d->state = next_id;
         d->since = C.now;
         d->contact_since = 0;
+        d->lost_since = 0;
+        d->entry_cand = 0;
         if (next_id != DEF_INTERCEPT && next_id != DEF_HOLD) d->have_target = 0;
 
         // Run the new state this frame so the motion matches the state we report
@@ -442,6 +530,9 @@ int defence_step(DefenceFsm *d, const World *w, const Field *f, double opp_speed
         if (state && state->run) state->run(&wc, &motion);
     }
 
+    if (getenv("DEFENCE_DBG2")) fprintf(stderr, "DD2 t=%.2f st=%s ballv(%.0f,%.0f) valid=%d shot=%d frames=%d ratio=%.2f aimed=%d zs=%d zb=%d zo=%d\n", C.now, defence_state_name(d->state), C.ball_vel.x, C.ball_vel.y, C.ball_valid, C.shot, d->shot_frames, C.ratio, C.aimed, C.zone_self, C.zone_ball, C.zone_opp);
+    if (getenv("DEFENCE_DBG") && d->state != DEF_IDLE)
+        fprintf(stderr, "DDBG t=%.2f %s self(%.0f,%.0f) psi=%.2f tgt(%.0f,%.0f) opp(%.0f,%.0f) v=%.1f w=%.2f gear=%d\n", C.now, defence_state_name(d->state), C.self.x, C.self.y, C.psi, d->target.x, d->target.y, C.opp.x, C.opp.y, motion.v, motion.w, d->gear);
     if (d->state == DEF_IDLE) return 0;
     *out = motion;
     if (target) *target = d->have_target ? d->target : C.self;

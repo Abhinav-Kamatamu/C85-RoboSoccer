@@ -52,6 +52,12 @@ typedef struct {
     double contact_since;    // RAM / TAKE_BALL contact timer (0 = none)
     int have_target;
     Vec2 target;             // smoothed block point
+    double block_cooldown_until; // no INTERCEPT/HOLD re-entry before this (after a timeout), so the normal logic gets a turn
+    double entry_since;      // when the current IDLE->state candidate first appeared (entry confirm)
+    int entry_cand;
+    double lost_since;       // when the reason to defend first went away (exit debounce, 0 = not lost)
+    int lost_touched;
+    Vec2 steer_point;        // point actually steered at this frame (waypoint on the obstacle-avoiding path)
     int pushing;             // 1 in TAKE_BALL / RAM: the caller must not run its ball-avoid / opponent-avoid filters
 } DefenceFsm;
 

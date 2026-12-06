@@ -393,6 +393,13 @@ void fprint_blob(FILE *f, const char *tag, struct blob *b) {
 // this file has no other reason to need.
 extern const char *log_dir_get(void);
 
+static WorldLogBrain g_log_brain;
+static int g_log_brain_set = 0;
+void world_log_set_brain(const WorldLogBrain *b) {
+    g_log_brain = *b;
+    g_log_brain_set = 1;
+}
+
 void world_log_frame(struct RoboAI *ai, int own_col, int ai_mode, int state,
                       const World *w, Motion motion, Vec2 staging, Vec2 aim,
                       Vec2 push_dir, Vec2 steer_to, int committed, int dubins) {
@@ -457,6 +464,18 @@ void world_log_frame(struct RoboAI *ai, int own_col, int ai_mode, int state,
     fprint_blob(f, "blob_self", ai->st.self);
     fprint_blob(f, "blob_opp", ai->st.opp);
     fprint_blob(f, "blob_ball", ai->st.ball);
+    if (g_log_brain_set) {
+        const WorldLogBrain *b = &g_log_brain;
+        fprintf(f,
+            "brain[defence=%s role=%d phase=%d zone=%d own_low_x=%d pushing=%d ball_est=(%.2f,%.2f) "
+            "ball_vf=(%.2f,%.2f) opp_vf=(%.2f,%.2f) self_pred=(%.2f,%.2f) psi_pred=%.3f opp_speed=%.1f "
+            "target=(%.2f,%.2f) steer=(%.2f,%.2f)] ",
+            b->defence_name ? b->defence_name : "?", b->role, b->phase, b->zone, b->own_at_low_x, b->pushing,
+            b->ball_est.x, b->ball_est.y, b->ball_vel_filt.x, b->ball_vel_filt.y, b->opp_vel_filt.x, b->opp_vel_filt.y,
+            b->self_pred.x, b->self_pred.y, b->psi_pred, b->opp_speed, b->target.x, b->target.y,
+            b->defence_steer.x, b->defence_steer.y);
+        fprintf(f, "diag[%s] ", b->diag);
+    }
     fprintf(f, "\n");
     fflush(f);
 }
