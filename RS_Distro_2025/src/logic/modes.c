@@ -323,6 +323,19 @@ void mode_soccer_step(struct RoboAI *ai, struct blob *blobs) {
     BrainDbg debug;
     brain_step(&brain, &world, &motion, &debug);
 
+    // Status line whenever the defence state, role or attack phase changes (so the terminal shows what the bot is doing)
+    {
+        static int last_defence = -1, last_role = -1, last_phase = -1;
+        if (debug.defence != last_defence || (int)debug.role != last_role || (int)debug.phase != last_phase) {
+            fprintf(stderr, "[brain] t=%.2f defence=%s role=%d phase=%d zone=%d target=(%.0f,%.0f)\n", now,
+                    defence_state_name(debug.defence), (int)debug.role, (int)debug.phase, debug.zone,
+                    debug.target.x, debug.target.y);
+            last_defence = debug.defence;
+            last_role = (int)debug.role;
+            last_phase = (int)debug.phase;
+        }
+    }
+
     // Swinger shot sequence (soccer.c): kick power, stop, return power, stop
     if (brain.swing_new) {
         brain.swing_new = 0;

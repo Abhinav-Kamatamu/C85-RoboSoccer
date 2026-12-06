@@ -15,6 +15,7 @@
 #include "role.h"
 #include "mpc.h"
 #include "abfilter.h"
+#include "defence.h"
 
 typedef enum { PH_TRANSIT = 0, PH_ALIGN, PH_STRIKE, PH_FOLLOW } Phase;
 
@@ -125,6 +126,10 @@ typedef struct {
     int fallback_phase;
     double fallback_t;
     int fallback_tries;
+
+    // ---- defence FSM (defence.c) ----
+    DefenceFsm defence;
+    int defence_was_active;
 } Brain;
 
 typedef struct {
@@ -135,6 +140,7 @@ typedef struct {
     int zone;
     int recovering;
     int fallback;
+    int defence;                  // DefenceStateId (DEF_IDLE = not defending)
     Vec2 target;
 } BrainDbg;
 

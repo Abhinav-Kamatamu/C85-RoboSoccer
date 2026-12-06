@@ -1,6 +1,8 @@
 #include "soccer.h"
 #include "config.h"
 #include "vec2.h"
+#include "steer.h"
+#include "defence.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +24,7 @@ void brain_init(Brain *b) {
     memset(b, 0, sizeof *b);
     role_init(&b->role);
     ballmem_init(&b->ball_mem);
+    defence_init(&b->defence);
     b->gear = 1;
     b->opp_speed = PLAN_OPP_SPEED_CMPS;
     b->opp_vmax = OPP_SPEED_INIT_CMPS;
@@ -39,7 +42,7 @@ void brain_init(Brain *b) {
 
 // Turn to heading error `err` (rad, + = heading angle must increase): bang-bang-ish P with a minimum
 // rate; zero inside the tolerance.
-static Motion pivot(double err, double tol) {
+Motion pivot(double err, double tol) {
     Motion m = {0, 0};
     if (fabs(err) <= tol) return m;
     double w = CTRL_K_HEAD * err;
@@ -50,8 +53,8 @@ static Motion pivot(double err, double tol) {
 
 // Drive toward a point. gear: +1 forward, -1 reverse (the rear leads). With lock_gear = 0 the gear is
 // chosen by heading error (with hysteresis; *gear_state keeps it), otherwise it is forced to lock_gear.
-static Motion steer_to_point(Vec2 pos, double psi, Vec2 target, int *gear_state, int lock_gear, double v_max,
-                             double stop_r, int *arrived) {
+Motion steer_to_point(Vec2 pos, double psi, Vec2 target, int *gear_state, int lock_gear, double v_max,
+                      double stop_r, int *arrived) {
     Motion m = {0, 0};
     double d = dist(pos, target);
     if (arrived) *arrived = d < stop_r;
@@ -1314,7 +1317,32 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         info.phase = b->phase;
         info.plan_kind = b->have_plan ? b->plan.kind : PLAN_NONE;
 
-        if ((role == ROLE_ATTACK || role == ROLE_CONTEST || role == ROLE_CLEAR
+        // ---- defence FSM (defence.c): when it is active it owns the motion this frame ----
+        static int defence_on = -1;
+        if (defence_on < 0) {
+            const char *env = getenv("ROBO_DEFENCE");
+            defence_on = env ? (env[0] != '0') : DEF_ENABLE;
+        }
+        int defence_owns = 0;
+        if (defence_on) {
+            // The ball estimate (ballmem) stands in for the ball position; the velocity is the filtered one
+            World defence_world = *w;
+            defence_world.ball.pos = ball;
+            defence_world.ball.valid = w->ball.valid;
+            defence_owns = defence_step(&b->defence, &defence_world, &f, b->opp_speed, &motion, &info.target);
+        }
+        if (defence_owns && !b->defence_was_active) {
+            // Taking over from the attack logic: forget the plan so it restarts cleanly afterwards
+            b->have_plan = 0;
+            b->phase = PH_TRANSIT;
+            b->fallback_phase = 0;
+        }
+        b->defence_was_active = defence_owns;
+        info.defence = b->defence.state;
+
+        if (defence_owns) {
+            // motion already set by the FSM
+        } else if ((role == ROLE_ATTACK || role == ROLE_CONTEST || role == ROLE_CLEAR
              || (b->plan.kind == PLAN_WALL_TRAP && b->phase == PH_STRIKE && b->trap_stage == 1))
             && b->have_plan && b->plan.kind != PLAN_NONE) {
             Plan *plan = &b->plan;
@@ -1791,7 +1819,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
             const char *env = getenv("ROBO_BALLCLEAR");
             ball_clear_on = !(env && env[0] == '0');
         }
-        int pushing = (b->phase == PH_STRIKE) || (info.fallback && b->fallback_phase == 1);
+        int pushing = (b->phase == PH_STRIKE) || (info.fallback && b->fallback_phase == 1) || b->defence.pushing;
         if (ball_clear_on && !pushing && !info.recovering
             && (fabs(motion.v) > 1.0 || fabs(motion.w) > 0.05)                                                   // moving
             && (w->ball.valid || b->ball_mem.state == BALL_VISIBLE || (confident && b->ball_mem.age < 2.0))   // ball position known
@@ -1821,7 +1849,8 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
     }
 
     // ---- body-overlap reflex: if we are touching the opponent's body, back away from it (never sustain a head-to-side shove) ----
-    if (w->opp.valid && !info.recovering && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PH_STRIKE)) {
+    if (w->opp.valid && !info.recovering && !b->defence.pushing
+        && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PH_STRIKE)) {
         double opp_dist = dist(self, w->opp.pos);
         if (opp_dist < OPP_RADIUS_CM + BOT_RADIUS_CM - 4.0) {
             double opp_ahead = (w->opp.pos.x - self.x) * w->self.heading.x + (w->opp.pos.y - self.y) * w->self.heading.y;
