@@ -3,6 +3,7 @@
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #ifdef IDENT_DEBUG
 #define DBG(...) fprintf(stderr, __VA_ARGS__)
 #else
@@ -30,7 +31,9 @@ static int g_nev = 0;
 typedef enum { S_INIT, S_WAIT_VISION, S_PRE, S_RH_TURN, S_RH_SETTLE, S_RH_DRIVE, S_READ0, S_WAITBALL, S_CMD, S_RUN,
                S_STOP, S_REST, S_READ1, S_END, S_DONE } St;
 static St g_st = S_INIT;
-static double g_t_stop_rep = 0, g_t_room = 0; static int g_room_prompted = 0;
+static double g_t_stop_rep = 0, g_t_room = 0; static int g_room_prompted = 0, g_enter = 0, g_prompted_enter = 0;
+void ident_notify_enter(void) { g_enter = 1; }
+static int g_skip_main = 0; static double g_t_idle_stop = 0;
 static int g_do_push = 0, g_swing_power = 0; static double g_swing_s = 0.3;
 static int g_prompted = 0; static double g_ball_since = 0, g_contact_t = 0; static Vec2 g_ball_ref = {0, 0};
 static int is_swing(const Ev *e) { return e && strncmp(e->kind, "swing", 5) == 0; }
@@ -88,6 +91,7 @@ void ident_init_ex(int do_push, int swing_power, double swing_s, int skip_main) 
         items[n].a = (Ev){"arc", l, r, br, 1.0}; items[n].b = (Ev){"arc", -l, -r, br, 1.0}; items[n].two = 1; n++;
     }
     for (int i = n - 1; i > 0; i--) { int j = rnd() % (i + 1); Item t = items[i]; items[i] = items[j]; items[j] = t; }
+    g_skip_main = skip_main;
     if (skip_main) n = 0;   // attended extras only (push / swinger), no unattended main events
     for (int i = 0; i < n; i++) { add_ev(items[i].a.kind, items[i].a.l, items[i].a.r, items[i].a.brake, items[i].a.leg);
                                   if (items[i].two) add_ev(items[i].b.kind, items[i].b.l, items[i].b.r, items[i].b.brake, items[i].b.leg); }
@@ -115,7 +119,8 @@ void ident_init_ex(int do_push, int swing_power, double swing_s, int skip_main) 
         // 2026-12-05 (real runs): the arm travels ~62-68 encoder degrees to a hard stop in under 0.3 s at ANY power from 16 up and does NOT come back by itself, so every later swing started at the stop
         // and did nothing. A "swingback" (opposite sign, slow, 0.8 s) before every swing brings it home; the arm angle is polled during each swing (swing_trace.csv).
         int back = g_swing_power > 0 ? -25 : 25;
-        for (int rep = 0; rep < 3; rep++) for (unsigned k = 0; k < 4; k++) { int sp = (int)lround(g_swing_power * fr[k]); add_ev_rest("swingback", back, back, 1, 0.8, 0.4); add_ev_rest("swing0", sp, sp, 1, g_swing_s, 1.0); }
+        if (getenv("ROBO_IDENT_SWING_NOBALL"))   // the no-ball swings only measure arm travel/return (already known: ~85-98 encoder counts to the stop, home at -175); skipped unless asked for
+            for (int rep = 0; rep < 3; rep++) for (unsigned k = 0; k < 4; k++) { int sp = (int)lround(g_swing_power * fr[k]); add_ev_rest("swingback", back, back, 1, 0.8, 0.4); add_ev_rest("swing0", sp, sp, 1, g_swing_s, 1.0); }
         for (int rep = 0; rep < 2; rep++) for (unsigned k = 0; k < 4; k++) { int sp = (int)lround(g_swing_power * fr[k]); add_ev_rest("swingback", back, back, 1, 0.8, 0.4); add_ev_rest("swing", sp, sp, 1, g_swing_s, 2.5); }
     }
     g_st = S_WAIT_VISION; g_i = 0; g_tries = 0; g_valid_frames = 0; g_t_invalid = 0; g_prompted = 0; g_ball_since = 0;
@@ -167,6 +172,13 @@ void ident_step(const World *w_in, IdentOut *o) {
     if (e) { o->kind = e->kind; o->leg_s = e->leg; o->l = e->l; o->r = e->r; o->brake = e->brake; }   // default: describe the current event; rehome moves overwrite
     double ang = atan2(w->self.heading.y, w->self.heading.x);
 
+    // 2026-12-05: the self-ID at program start drives the wheels (power 30). A swing-only run has no wheel event to cancel it (its first event is an arm move), so the robot kept driving until it left
+    // the board. In a swing-only run the wheels are therefore stopped at the start and every 0.5 s while idle/waiting; nothing in this mode ever sends a wheel command.
+    if (g_skip_main && (g_st == S_WAIT_VISION || g_st == S_PRE || g_st == S_WAITBALL || g_st == S_READ0 || g_st == S_END) && now - g_t_idle_stop >= 0.5) {
+        static int alt = 0; g_t_idle_stop = now; alt ^= 1;
+        if (alt) { o->act = ID_STOP; o->brake = 1; o->event_id = -1; }                          // all-stop (brake) ...
+        else { o->act = ID_COMMAND; o->l = 0; o->r = 0; o->new_event = 0; o->event_id = -1; }   // ... and, alternately, an explicit zero-POWER wheel command (a different telegram: if one of the two does not take, the other does)
+        return; }
     switch (g_st) {
     case S_DONE: emit(o, ID_FINISHED); return;
     case S_INIT: ident_init(); return;
@@ -177,7 +189,8 @@ void ident_step(const World *w_in, IdentOut *o) {
         if (g_i >= g_nev) { g_st = S_DONE; o->act = ID_STOP; o->brake = 1; return; }
         if (!valid) return;
         if (strcmp(e->kind, "spin") == 0 || (is_swing(e) && !needs_ball(e)) || room_axis(w, ang) >= needed_room(e)) { g_st = S_READ0; g_t_state = now; g_room_prompted = 0; return; }
-        if (strcmp(e->kind, "swing") == 0) {   // a swing does not move the robot, so NEVER drive it around to make room (the old re-home drove the robot to the wall, 2026-12-05): ask the human to move it and wait
+        if (strcmp(e->kind, "swing") == 0) { g_st = S_READ0; g_t_state = now; return; }   // a swing never moves the robot and the human places the ball: no room check, no re-home, NO movement at all
+        if (0) {   // (old: a swing does not move the robot, so NEVER drive it around to make room (the old re-home drove the robot to the wall, 2026-12-05): ask the human to move it and wait
             if (!g_room_prompted) { g_room_prompted = 1; g_t_room = now; o->act = ID_PROMPT; o->msg = "NOT ENOUGH FREE BOARD IN FRONT OF THE ROBOT'S NOSE for the swing (needs ~60 cm of clear board ahead). MOVE THE ROBOT (nose along the long axis, away from the wall it faces) and let go; the run continues by itself."; return; }
             if (now - g_t_room > 120.0) { g_status = "skipped_room"; g_st = S_END; g_t_state = now; }
             return;
@@ -242,13 +255,14 @@ void ident_step(const World *w_in, IdentOut *o) {
             g_prompted = 1; g_t_state = now; o->act = ID_PROMPT;
             o->msg = push ? (e->l < 0 ? "PLACE THE BALL 35 cm STRAIGHT BEHIND THE ROBOT (behind the REAR, on the centre line), then let go. It must be at rest."
                                       : "PLACE THE BALL 35 cm STRAIGHT AHEAD OF THE FUNNEL FRONT (on the centre line), then let go. It must be at rest.")
-                          : "PLACE THE BALL RIGHT IN FRONT OF THE SWINGER FINGERS (touching them, on the robot's axis), then take your hand away. The robot will not move. (With ROBO_IDENT_SWING_TIMED=<s> it swings that many seconds after this message, whatever the camera sees.)";
+                          : "PLACE THE BALL RIGHT IN FRONT OF THE SWINGER FINGERS (touching them), take your hand away, then press ENTER in this terminal: it swings. The robot will not move. (ROBO_IDENT_SWING_TIMED=<s> swings s seconds after this message instead.)";
             return;
         }
-        { static double timed = -2; if (timed < -1) { const char *te = getenv("ROBO_IDENT_SWING_TIMED"); timed = te ? (atof(te) > 0 ? atof(te) : 8.0) : 0.0; }
-          if (timed > 0 && strcmp(e->kind, "swing") == 0) {   // TIMED mode: no vision condition at all - you place the ball, it swings `timed` seconds after the prompt (the ball next to the robot is often not tracked)
-              if (now - g_t_state >= timed) { g_st = S_CMD; g_t_state = now; }
-              return; } }
+        if (strcmp(e->kind, "swing") == 0) {   // ENTER mode (default for the ball swings): no vision condition, no movement. Place the ball touching the fingers, press ENTER in the terminal, it swings. ROBO_IDENT_SWING_TIMED=<s>: swing s seconds after the prompt instead.
+            static double timed = -2; if (timed < -1) { const char *te = getenv("ROBO_IDENT_SWING_TIMED"); timed = te ? (atof(te) > 0 ? atof(te) : 8.0) : 0.0; }
+            if (!g_prompted_enter) { g_prompted_enter = 1; g_enter = 0; }
+            if ((timed > 0 && now - g_t_state >= timed) || (timed <= 0 && g_enter)) { g_enter = 0; g_prompted_enter = 0; g_st = S_CMD; g_t_state = now; }
+            return; }
         if (now - g_t_state > 90.0) { g_status = "no_ball"; g_st = S_END; g_t_state = now; return; }
         int ok = 0;
         if (valid && w->ball.valid) {

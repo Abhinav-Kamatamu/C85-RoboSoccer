@@ -44,6 +44,7 @@ typedef struct {
     const char *msg;     // with ID_PROMPT
 } IdentOut;
 
+void ident_notify_enter(void);   // the human pressed ENTER in the terminal (modes.c polls stdin): releases a waiting ball swing
 void ident_init(void);   // main phase only
 // do_push: add the ball-push phase (human places the ball ~40 cm in front of the funnel before each trial).
 // swing_power: signed swinger power (0 = no swinger phase); swing_s: swing duration. Both extras run AFTER the main phase.

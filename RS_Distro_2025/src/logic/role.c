@@ -2,6 +2,7 @@
 #include "config.h"
 #include "vec2.h"
 #include <math.h>
+#include <stdlib.h>
 
 static double norm_dist_from_own(const Field *f, Vec2 p) {
     double x_own = field_inner_x(f, 1), x_their = field_inner_x(f, 0);
@@ -29,6 +30,7 @@ Vec2 block_point(const Field *f, Vec2 ball, int zone) {
     return p;
 }
 
+static double attack_quota(void) { static double q = -1; if (q < 0) { const char *e = getenv("ROBO_ATTACK_QUOTA"); q = e && atof(e) > 0 ? atof(e) : ATTACK_QUOTA_S; } return q; }   // env ROBO_ATTACK_QUOTA=<s>
 Role role_step(RoleState *s, const RoleIn *in, Vec2 *block_target) {
     const Field *f = &in->f;
     int zr = zone_raw(f, in->ball);
@@ -57,7 +59,7 @@ Role role_step(RoleState *s, const RoleIn *in, Vec2 *block_target) {
         default: want = clearly_first ? ROLE_CLEAR : ROLE_BLOCK; break;                                    // S4: hold the line in front of the goal
         }
         // MUST ATTACK: never play purely passively. Safe = ball not in our danger zones.
-        if (want != ROLE_ATTACK && s->zone <= 2 && in->now - s->last_attack_t > ATTACK_QUOTA_S) want = first ? ROLE_ATTACK : ROLE_CONTEST;
+        if (want != ROLE_ATTACK && s->zone <= 2 && in->now - s->last_attack_t > attack_quota()) want = first ? ROLE_ATTACK : ROLE_CONTEST;
     }
     // minimum dwell (a role can always be left for SEARCH-in/out or a defensive emergency)
     int emergency = (want == ROLE_BLOCK || want == ROLE_CLEAR) && s->zone >= 3;

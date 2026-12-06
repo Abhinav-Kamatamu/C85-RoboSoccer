@@ -50,14 +50,6 @@
 #define DEFAULT_FIELD_W_CM        170.0
 #define DEFAULT_FIELD_H_CM        115.0
 #define DEFAULT_GOAL_WIDTH_CM     40.0
-static inline double field_w_cm(void) {
-    const char *e = getenv("ROBOSOCCER_FIELD_W");
-    return (e && atof(e) > 10.0) ? atof(e) : DEFAULT_FIELD_W_CM;
-}
-static inline double field_h_cm(void) {
-    const char *e = getenv("ROBOSOCCER_FIELD_H");
-    return (e && atof(e) > 10.0) ? atof(e) : DEFAULT_FIELD_H_CM;
-}
 
 // ---- planning geometry / assumptions (PLACEHOLDERS until measured; see .local/new/IDENT_HOWTO.md ruler list) ----
 #define PROTRUSION_DEPTH_CM       4.5    // goal protrusion depth beyond the end wall (user estimate, unmeasured)
@@ -110,7 +102,7 @@ static inline double field_h_cm(void) {
 #define PLAN_MISS_COST_S          8.0    // planner cost of a shot that misses the mouth, in seconds (placeholder)
 #define PLAN_OPP_SPEED_CMPS       40.0   // worst-case opponent speed; set per opponent before the game (or estimated, see below)
 #define CTRL_OPP_ADAPT            1      // estimate the opponent speed from its observed motion (env ROBO_OPP_ADAPT=0 keeps PLAN_OPP_SPEED_CMPS; ROBO_OPP_SPEED=<n> fixes it)
-#define OPP_SPEED_MIN_CMPS        15.0   // never assume it is slower than this (it can start moving)
+#define OPP_SPEED_MIN_CMPS        8.0    // never assume it is slower than this (it can start moving)
 #define OPP_SPEED_MAX_CMPS        45.0
 #define OPP_SPEED_INIT_CMPS       30.0   // before it has been seen moving
 #define OPP_SPEED_DECAY_S         6.0    // the estimate forgets its fastest recent burst with this time constant
@@ -122,9 +114,11 @@ static inline double field_h_cm(void) {
 #define ZONE_S1_MAX               0.70
 #define ZONE_HYST                 0.03
 #define ROLE_MIN_DWELL_S          0.7
-#define ATTACK_QUOTA_S            20.0   // if we have not attacked for this long (and it is safe), force an attack
+#define ATTACK_QUOTA_S            6.0    // if we have not attacked for this long (and it is safe), force an attack
 #define ROLL_C0_CMPS2             10.15  // ball rolling deceleration: dv/dt = -(c0 + c1*v): run D 2026-12-05 (1229 free-roll samples): 10.15 + 0.083 v (the old placeholder 8 + 0.05 v rolled too far)
 #define ROLL_C1_PER_S             0.083
+#define BANK_E_NORMAL             0.31   // wall rebound at BANK speeds/angles (ball arrives at ~60 cm/s, 50-70 deg to the wall): normal restitution 0.23-0.37, mean 0.31 (log 20261205_174343, 4 kicks, y-low wall)
+#define BANK_E_TANGENT            0.57   // ... and the ALONG-wall speed is NOT kept either: 0.39-0.68, mean 0.57 (friction / spin). The ball leaves at only ~38% of its arrival speed.
 #define WALL_RESTITUTION          0.58   // run D 2026-12-05: normal restitution median 0.58 (x-low 0.59 n=29, y-low 0.51 n=15; a few high-side points were unreliable)
 
 // ---- controllers (PLACEHOLDERS: set from ident runs A/C: min continuous spin, delay, coast) ----
@@ -155,6 +149,9 @@ static inline double field_h_cm(void) {
 #define CTRL_CURVE_MAX_TURN_RAD   1.75   // use the curve only if the last segment is within ~100 deg of the shot direction (else it would loop)
 #define CTRL_CURVE_LOOK_MIN_CM    14.0   // carrot look-ahead (speed dependent)
 #define CTRL_CURVE_LOOK_MAX_CM    30.0
+#define CTRL_CURVE_OPP_CM         60.0   // use the curved approach only if the opponent is farther than this from the ball (0 = always); env ROBO_CURVE_OPP_CM
+#define CTRL_CURVE_ARC_V          25.0   // creep speed (cm/s) while turning at full rate instead of a stop-and-spin on the curve (0 = old behaviour); env ROBO_CURVE_ARC_V
+#define CTRL_CURVE_ARC_MAX_RAD    2.3    // ...used up to this heading error (rad); above it the carrot is behind the robot and a pivot is still used
 #define CTRL_CURVE_PIVOT_RAD      0.9    // turn in place only above this heading error while following the curve
 #define CTRL_CURVE_EXT_CM         30.0   // carrot path is extended this far beyond the strike pose along the shot line (env ROBO_CURVE_EXT)
 #define CTRL_CURVE_ARRIVE_CM      8.0    // path length left at which the strike/align decision is made
@@ -234,5 +231,32 @@ static inline double field_h_cm(void) {
 #endif
 #define AB_JUMP_CM                12.0   // innovation above this is a glitch (ignored) unless the next frame confirms it (then it is a teleport / hand-placed ball: restart)
 #define AB_GAP_S                  0.5    // not seen for this long: restart the filter
+
+
+// ---- swinger shot (soccer.c, modes.c): measured 2026-12-05 (20261205_155112): launch speed ~22 + 0.4*|power| cm/s (-40: 38, -60: 48, -80: 53, -100: 58), direction +-6-10 deg, arm travel ~85-93 encoder
+// counts per swing for |power| <= 80 and 110-130 at 100 (the gears slip: do not use 100), home returns with +25 for 0.8 s. Launches from a STANDSTILL, so no run-up is needed. env ROBO_SWING=1 enables.
+#define CTRL_SWING                0
+#define SWING_LAUNCH_DIRECT_CMPS  80.0   // ball launch speed the planner assumes for a swinger kick with the ball touching the comb: real log 20261205_172007 (24 kicks, power 70): peak 74-127, median 94 (2-frame differences read ~15 high) -> 80
+#define SWING_LAUNCH_BANK_CMPS    90.0   // same at the bank power (90): median peak 109 -> 90
+#define SWING_BANK_POWER          90     // bank shots need the hardest kick (launch ~22+0.4*P = 58 cm/s); the arm gears slipped on a few swings at -100, so stay below it
+#define SWING_ALIGN_TOL_RAD       0.30   // pivot-complete tolerance when the swinger is on (17 deg): the strike phase keeps steering while it drives in, so ending the pivot sooner saves ~0.7 s per goal (sim: 7.9 -> 7.2 s, contact heading unchanged); the kick itself still needs 0.10 rad. env ROBO_ALIGN_TOL overrides
+#define SWING_POWER               70     // magnitude; the swinger kicks with NEGATIVE power
+#define SWING_CARRY_S             0.40   // keep driving this long after the kick command (BT latency ~0.2 s + arm travel): the ball must still be on the comb when the fingers arrive
+#define SWING_TRIGGER_F_CM        11.6   // swing when the ball centre is at most this far ahead of the (predicted) axle (comb face 7.4 + ball radius 3.5 = 10.9 when touching) ...
+#define SWING_TRIGGER_MIN_F_CM    6.0
+#define SWING_LAT_CM              4.5    // ... within this of the robot's axis ...
+#define SWING_HEAD_RAD            0.10   // ... and the heading within this of the shot direction
+#define SWING_APPROACH_V          32.0   // final approach speed (cm/s)
+#define SWING_KICK_S              0.30
+#define SWING_RETURN_S            0.85\
+
+static inline double field_w_cm(void) {
+    const char *e = getenv("ROBOSOCCER_FIELD_W");
+    return (e && atof(e) > 10.0) ? atof(e) : DEFAULT_FIELD_W_CM;
+}
+static inline double field_h_cm(void) {
+    const char *e = getenv("ROBOSOCCER_FIELD_H");
+    return (e && atof(e) > 10.0) ? atof(e) : DEFAULT_FIELD_H_CM;
+}
 
 #endif

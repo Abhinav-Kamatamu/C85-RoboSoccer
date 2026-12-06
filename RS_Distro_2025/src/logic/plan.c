@@ -11,8 +11,21 @@
 #define INF 1e18
 
 static double wrap_pi(double a) { while (a > M_PI) a -= 2 * M_PI; while (a < -M_PI) a += 2 * M_PI; return a; }
+static double bank_en(void) { static double e = -1; if (e < 0) { const char *x = getenv("ROBO_BANK_EN"); e = x && atof(x) > 0 ? atof(x) : BANK_E_NORMAL; } return e; }
+static double bank_et(void) { static double e = -1; if (e < 0) { const char *x = getenv("ROBO_BANK_ET"); e = x && atof(x) > 0 ? atof(x) : BANK_E_TANGENT; } return e; }
+// geometry: the ball leaves at tan(out) = (e_n / e_t) * tan(in); env ROBO_BANK_E=1 is the perfect mirror
+static double bank_e(void) { static double e = -1; if (e < 0) { const char *x = getenv("ROBO_BANK_E"); e = x && atof(x) > 0 ? atof(x) : bank_en() / bank_et(); } return e; }
+// ratio (speed after the wall / speed before)^2 for a ball whose NORMAL fraction of the speed is vn
+static double bank_speed_ratio2(double vn) { double en = bank_en(), et = bank_et(); if (getenv("ROBO_BANK_E")) { en = bank_e(); et = 1.0; } return et * et * (1.0 - vn * vn) + en * en * vn * vn; }   // wall restitution used for bank geometry/range (env ROBO_BANK_E=1: perfect mirror)
 static double sigm(double x) { return 1.0 / (1.0 + exp(-x)); }
 static double len2(Vec2 a, Vec2 b) { return hypot(a.x - b.x, a.y - b.y); }
+// Ball rolling with the MEASURED drag dv/dt = -(c0 + c1 v) (run D): v after rolling d cm from speed v (0 = stopped on the way), and the total rolling range. The old range formula v^2/(2 c0) left out c1
+// and was ~25% too long at 50 cm/s (123 cm vs the true 98 cm), so shots the ball could not finish were judged fine. dv/dx = -(c0 + c1 v)/v, integrated in 1 cm steps.
+static double roll_speed_after(double v, double d) {
+    for (; d > 0 && v > 0; d -= 1.0) { double dx = d < 1.0 ? d : 1.0, v2 = v * v - 2.0 * (ROLL_C0_CMPS2 + ROLL_C1_PER_S * v) * dx; v = v2 > 4.0 ? sqrt(v2) : 0.0; }
+    return v;
+}
+static double roll_range(double v) { double x = 0; for (; v > 2.0 && x < 600.0; x += 1.0) v = roll_speed_after(v, 1.0); return x; }
 
 // closest point on segment a-b to p; returns parameter t in [0,1]
 static double seg_t(Vec2 a, Vec2 b, Vec2 p) {
@@ -147,6 +160,7 @@ static void consider(const PlanIn *in, PlanKind kind, int reverse, Vec2 u, Vec2 
         double run = fmax(0.0, len2(S, in->ball_pos) - PLAN_COMB_REACH_CM), vl = 0;
         { double vm = CTRL_V_STRIKE, x = 0, t = PLAN_CMD_DELAY_S; vl = 0;
           while (t < 3.0) { double v = vm * (1.0 - exp(-(t - PLAN_CMD_DELAY_S) / PLAN_ACCEL_TAU_S)); x = vm * ((t - PLAN_CMD_DELAY_S) - PLAN_ACCEL_TAU_S * (1.0 - exp(-(t - PLAN_CMD_DELAY_S) / PLAN_ACCEL_TAU_S))); if (x >= run) { vl = v; break; } t += 0.005; if (t >= 3.0) vl = vm; } }
+        { static int sw = -1; if (sw < 0) { const char *e = getenv("ROBO_SWING"); sw = e ? (e[0] != '0') : CTRL_SWING; } if (sw && !reverse) { double fl = kind == PLAN_DIRECT ? SWING_LAUNCH_DIRECT_CMPS : (kind == PLAN_BANK ? SWING_LAUNCH_BANK_CMPS : 0.0); if (vl < fl) vl = fl; } }   // swinger shot: launches at ~50 cm/s from a standstill whatever the run-up
         if (vl < 8.0) vl = 8.0;
         PlanIn lin = *in; lin.ball_launch = vl;
         double slack; double p_int = intercept_prob(&lin, segs, ns, &slack);
@@ -173,12 +187,23 @@ static void consider(const PlanIn *in, PlanKind kind, int reverse, Vec2 u, Vec2 
         // p_in = probability the ball crosses the mouth line between the posts; a miss costs about PLAN_MISS_COST_S (the ball goes back into play). Reverse strikes (no funnel) scatter more.
         if (kind != PLAN_WALL_PUSH) {
             double Ltot = 0; for (int i = 0; i < ns; i++) Ltot += len2(segs[i].a, segs[i].b);
-            double sig = (reverse ? PLAN_AIM_SIGMA_REV_RAD : PLAN_AIM_SIGMA_RAD) * fmax(Ltot, 10.0) + 1.0;
+            double bank_extra_sig = 0;
+            if (kind == PLAN_BANK && ns == 2) {   // the wall costs speed (normal component x e) and its restitution is only known to ~+-0.1: the second leg is "longer" for the range check and adds angular scatter
+                double l1 = len2(segs[0].a, segs[0].b), l2 = len2(segs[1].a, segs[1].b), vn = l1 > 1e-6 ? fabs(segs[0].b.y - segs[0].a.y) / l1 : 0.0, vt2 = 1.0 - vn * vn;
+                double fsp2 = bank_speed_ratio2(vn); (void)vt2; Ltot = l1 + l2 / fmax(fsp2, 0.05); bank_extra_sig = 0.08 * l2;
+            }
+            double sig = (reverse ? PLAN_AIM_SIGMA_REV_RAD : PLAN_AIM_SIGMA_RAD) * fmax(Ltot, 10.0) + 1.0 + bank_extra_sig;
             double hwe = in->f.goal_hw - BALL_RADIUS_CM - 1.0, off = aim.y - in->f.mid_y;
             double p_in = 0.5 * (erf((hwe - off) / (sig * 1.41421356)) - erf((-hwe - off) / (sig * 1.41421356)));
             cost += PLAN_MISS_COST_S * (1.0 - p_in);
-            double range = vl * vl / (2.0 * ROLL_C0_CMPS2);                 // ball rolling range (measured deceleration 7.9 cm/s^2)
-            if (Ltot + 8.0 > range) cost += PLAN_SHORT_COST_PER_CM * (Ltot + 8.0 - range);
+            double short_cm;
+            if (kind == PLAN_BANK && ns == 2) {   // roll leg 1, lose speed at the wall (normal component x e), roll leg 2: how far short of the goal line does the ball stop?
+                double l1 = len2(segs[0].a, segs[0].b), l2 = len2(segs[1].a, segs[1].b), v1 = roll_speed_after(vl, l1);
+                double vn = l1 > 1e-6 ? fabs(segs[0].b.y - segs[0].a.y) / l1 : 0.0;
+                short_cm = v1 <= 0 ? (l1 - roll_range(vl)) + l2 + 8.0 : (l2 + 8.0) - roll_range(v1 * sqrt(bank_speed_ratio2(vn)));
+            } else short_cm = Ltot + 8.0 - roll_range(vl);
+            { static int old_ = -1; if (old_ < 0) old_ = getenv("ROBO_RANGE_OLD") != NULL; if (old_) short_cm = Ltot + 8.0 - vl * vl / (2.0 * ROLL_C0_CMPS2); }
+            if (short_cm > 0) cost += PLAN_SHORT_COST_PER_CM * short_cm;
         }
 #ifdef PLAN_DEBUG
         fprintf(stderr, "cand kind=%d rev=%d u=(%.2f,%.2f) aim=(%.1f,%.1f) t_us=%.2f slack=%.2f p_int=%.2f risk=%.2f p_lose=%.2f cost=%.2f\n", kind, reverse, u.x, u.y, aim.x, aim.y, t_us, slack, p_int, risk, p_lose, cost);
@@ -188,7 +213,7 @@ static void consider(const PlanIn *in, PlanKind kind, int reverse, Vec2 u, Vec2 
             best->kind = kind; best->reverse = reverse; best->unstick = g_unstick; best->line_off = g_unstick ? g_line_off : (Vec2){0, 0}; best->carry_dir = g_unstick ? g_carry : (Vec2){0, 0}; best->v_strike = g_unstick ? UNSTICK_V_CMPS : 0.0; best->strike_pos = S; best->push_dir = u; best->approach_heading = wrap_pi(fh);
             memcpy(best->wp, wp, sizeof(Vec2) * nwp); best->nwp = nwp;
             best->aim_point = aim; best->bounce_point = bounce; best->t_us = t_us; best->p_intercept = p_int; best->opp_early_s = slack; best->p_lose_ball = p_lose;
-            best->min_opp_clear = clear; best->cost = cost;
+            best->min_opp_clear = clear; best->cost = cost; best->launch_v = vl;
         }
         { static int both = -1; if (both < 0) { const char *e = getenv("ROBO_STANDOFF_COST"); both = e ? (e[0] != '0') : 1; }
           if (!both) return; }   // env ROBO_STANDOFF_COST=0: the old rule - the first standoff that gives a path wins. Default: score BOTH standoffs (40 and 24 cm) and keep the cheaper: a short standoff saves the drive back and the run-up, a long one gives launch speed
@@ -238,8 +263,12 @@ int plan_shot(const PlanIn *in, Plan *out) {
     double hw = f->goal_hw - BALL_RADIUS_CM - 2.0;
     static const double frac[7] = {-0.85, -0.55, -0.25, 0.0, 0.25, 0.55, 0.85};
     int nfeas = 0, ncand = 0;
+    // bank test mode (lab): ROBO_FORCE_BANK=1 only considers bank shots; ROBO_BANK_WALL_Y=<y of the wall's surface, cm> puts the bounce line there instead of the field edge (a loose wall on the board);
+    // ROBO_BANK_WALL_X=<centre x, cm> [ROBO_BANK_WALL_LEN=<cm, default 40>] only accepts bounce points that land on that wall.
+    static int force_bank = -1; static double wall_y = -1e9, wall_x = -1e9, wall_len = 40.0;
+    if (force_bank < 0) { const char *e = getenv("ROBO_FORCE_BANK"); force_bank = e && e[0] == '1'; const char *y = getenv("ROBO_BANK_WALL_Y"), *x = getenv("ROBO_BANK_WALL_X"), *l = getenv("ROBO_BANK_WALL_LEN"); if (y) wall_y = atof(y); if (x) wall_x = atof(x); if (l && atof(l) > 1) wall_len = atof(l); }
     // ---- direct shots, forward and reverse strikes ----
-    for (int k = 0; k < 7; k++) {
+    for (int k = 0; k < 7 && !force_bank; k++) {
         Vec2 aim = {xin, f->mid_y + frac[k] * hw};
         Vec2 d = {aim.x - in->ball_pos.x, aim.y - in->ball_pos.y}; double L = hypot(d.x, d.y);
         if (L < 1.0) continue;
@@ -250,16 +279,21 @@ int plan_shot(const PlanIn *in, Plan *out) {
     // ---- bank shots off the two side walls (last resort: extra cost) ----
     static const double bfrac[3] = {-0.5, 0.0, 0.5};
     double yw[2] = {f->min.y + BALL_RADIUS_CM, f->max.y - BALL_RADIUS_CM};
-    for (int w = 0; w < 2; w++)
+    if (wall_y > -1e8) { double side = in->ball_pos.y >= wall_y ? 1.0 : -1.0; yw[0] = wall_y + side * BALL_RADIUS_CM; yw[1] = yw[0]; }   // loose wall: reflect about its surface, on the ball's side
+    for (int w = 0; w < (wall_y > -1e8 ? 1 : 2); w++)
         for (int k = 0; k < 3; k++) {
             Vec2 aim = {xin, f->mid_y + bfrac[k] * hw};
-            Vec2 ref = {aim.x, 2 * yw[w] - aim.y};
-            Vec2 d = {ref.x - in->ball_pos.x, ref.y - in->ball_pos.y};
-            if (fabs(d.y) < 1e-6) continue;
-            double t = (yw[w] - in->ball_pos.y) / d.y;
+            // Rebound geometry. A perfect mirror (equal angles) is only right for restitution 1. The wall removes part of the NORMAL speed (measured e = 0.55-0.6, run D) and keeps the tangential speed, so
+            // the ball leaves FLATTER than it arrived: with a = ball-to-wall and b = wall-to-aim distances (across the field) and D the length along the wall, the bounce point is at
+            // D * a / (a + b/e) from the ball (e = 1 gives the mirror), and the speed after the bounce is sqrt(vt^2 + e^2 vn^2). env ROBO_BANK_E=1 restores the mirror for A/B.
+            double ebank = bank_e();
+            double a_ = fabs(yw[w] - in->ball_pos.y), b_ = fabs(yw[w] - aim.y); if (a_ < 1e-6) continue;
+            double D_ = aim.x - in->ball_pos.x, frac = a_ / (a_ + b_ / ebank), t = frac;
             if (t < 0.12 || t > 0.88) continue;
-            Vec2 bounce = {in->ball_pos.x + t * d.x, yw[w]};
+            Vec2 bounce = {in->ball_pos.x + D_ * frac, yw[w]};
+            Vec2 d = {bounce.x - in->ball_pos.x, bounce.y - in->ball_pos.y};
             if (!field_ball_in_play(f, bounce, 0.0) && !(bounce.x >= f->min.x + f->depth && bounce.x <= f->max.x - f->depth)) continue;
+            if (wall_x > -1e8 && fabs(bounce.x - wall_x) > 0.5 * wall_len - 3.0) continue;   // the bounce must land on the loose wall (3 cm margin for its ends)
             double L = hypot(d.x, d.y); Vec2 u = {d.x / L, d.y / L};
             Seg s[2] = {{in->ball_pos, bounce}, {bounce, aim}};
             ncand++; consider(in, PLAN_BANK, 0, u, aim, bounce, s, 2, fabs(bfrac[k]), obs, nobs, out, &nfeas, NULL);
@@ -270,7 +304,7 @@ int plan_shot(const PlanIn *in, Plan *out) {
     {
         double bwd = field_wall_dist(f, in->ball_pos); int in_strip = fabs(in->ball_pos.y - f->mid_y) < f->goal_hw + 4.0 && (in->ball_pos.x < f->min.x + f->depth + 14.0 || in->ball_pos.x > f->max.x - f->depth - 14.0);
         static int un_on = -1; if (un_on < 0) { const char *e = getenv("ROBO_UNSTICK"); un_on = e ? (e[0] != '0') : 1; }   // env ROBO_UNSTICK=0 switches the wall-unstick candidates off (A/B on the robot)
-        if (un_on && bwd < UNSTICK_BAND_CM && !in_strip) {
+        if (un_on && !force_bank && bwd < UNSTICK_BAND_CM && !in_strip) {
             int their_hi = !f->own_at_low_x; Vec2 gm = field_goal_mouth_centre(f, 0);
             g_unstick = 1;
             {   // SCOOP: drive along the wall (either way) with the centre line UNSTICK_CENTRE_CM from it; the ball, 3.5-8 cm from the wall, is on the wall-side prong of the funnel, which turns it toward the

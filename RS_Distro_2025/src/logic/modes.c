@@ -14,6 +14,8 @@
 #include "soccer.h"
 #include "../API/ev3_motor_ext.h"
 #include <stdio.h>
+#include <sys/select.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -43,6 +45,7 @@ static void ident_run_frame(const World *world) {
         { const char *pe = getenv("ROBO_IDENT_PUSH"), *se = getenv("ROBO_IDENT_SWING"), *sm = getenv("ROBO_IDENT_SWING_MS");
           const char *xe = getenv("ROBO_IDENT_EXTRAS_ONLY");
           ident_init_ex(pe && pe[0] == '1' ? 1 : (pe && strcmp(pe, "rev") == 0 ? 2 : 0), se ? atoi(se) : 0, sm ? atoi(sm) / 1000.0 : 0.3, xe && xe[0] == '1'); }
+        drive_raw_stop(1);   // the self-ID at startup leaves the wheels running: stop them before anything else
         const char *te = getenv("ROBO_IDENT_TACHO"); tacho = te && te[0] == '1';
         const char *re = getenv("ROBO_IDENT_REG"); reg = re && re[0] == '1';
         char fn[400]; const char *dir = log_dir_get();
@@ -52,6 +55,10 @@ static void ident_run_frame(const World *world) {
         fprintf(stderr, "[ident] %d events -> %s (tacho reads %s, wheel mode %s)\n", ident_event_count(), fn, tacho ? "ON" : "off", reg ? "REGULATED SPEED" : "open-loop power");
         double v = NAN, ms = NAN; if (drive_bt_read_battery(&v, &ms)) batt0 = v; batt0_ms = ms;
         fprintf(stderr, "[ident] battery %.2f V (read took %.1f ms)\n", batt0, batt0_ms);
+    }
+    {   // ENTER from the terminal (non-blocking): releases a waiting ball swing
+        fd_set rfds; FD_ZERO(&rfds); FD_SET(0, &rfds); struct timeval tv = {0, 0};
+        if (select(1, &rfds, NULL, NULL, &tv) > 0) { char buf[256]; ssize_t n = read(0, buf, sizeof buf); if (n > 0) ident_notify_enter(); else if (n == 0) { /* stdin closed: ignore */ } }
     }
     IdentOut o; ident_step(world, &o);
     switch (o.act) {
@@ -73,6 +80,7 @@ static void ident_run_frame(const World *world) {
         break;
     case ID_RESEND: if (reg) drive_raw_turn_reg(o.l, o.r); else drive_raw_turn(o.l, o.r); break;
     case ID_STOP:
+        { static int n = 0; if (o.event_id < 0 && n < 4) { n++; fprintf(stderr, "[ident] holding the wheels stopped (all-stop sent)\n"); } }
         if (o.event_id >= 0 && isnan(rec.t_stop) && !isnan(rec.t_cmd)) rec.t_stop = maintenant();
         drive_raw_stop(o.brake);
         break;
@@ -147,6 +155,7 @@ void mode_soccer_step(struct RoboAI *ai, struct blob *blobs) {
     track_agents(ai, blobs);
     World world; double now = maintenant(); world_from_ai(ai, sx, sy, now, &world);
     Motion motion = {0, 0}; BrainDbg dbg; brain_step(&brain, &world, &motion, &dbg);
+    if (brain.swing_new) { brain.swing_new = 0; drive_set_aux_motor(SWINGER_PORT, brain.swing_out); }   // swinger shot sequence (soccer.c): kick power, stop, return power, stop
     Vec2 zero = {0, 0};
     WORLD_LOG_FRAME(ai, botCol, AIMode, ai->st.state, &world, motion, zero, zero, zero, dbg.target, 0, 0);
     perception_set_last_cmd_v(motion.v);

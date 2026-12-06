@@ -49,6 +49,7 @@ typedef struct {
     double p_lose_ball;            // 0..1: opponent reaches the ball before we reach the strike pose
     double min_opp_clear;          // minimum clearance of our path to the opponent (cm), 1e9 if no opponent
     double cost;
+    double launch_v;               // ball launch speed the planner assumed for this plan (cm/s)
     int n_cand, n_feasible;
 } Plan;
 
