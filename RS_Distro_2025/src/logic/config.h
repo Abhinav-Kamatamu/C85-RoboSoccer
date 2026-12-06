@@ -145,8 +145,12 @@
 #define CTRL_CURVE                0      // smooth curved approach (soccer.c new_plan/path_carrot); env ROBO_CURVE=0/1 overrides
 #define CTRL_V_CURVE              40.0   // approach speed on the curve
 #define CTRL_CURVE_SAMPLES        8      // points sampled on the final Hermite curve
-#define CTRL_CURVE_TANGENT_K      1.0    // Hermite tangent length as a multiple of the segment length
-#define CTRL_CURVE_MAX_TURN_RAD   1.75   // use the curve only if the last segment is within ~100 deg of the shot direction (else it would loop)
+#define CTRL_CURVE_TANGENT_K      1.4    // Hermite tangent length as a multiple of the segment length
+#define CTRL_CURVE_TMAX_CM        1000.0 // cap on the Hermite tangent length (cm); env ROBO_CURVE_TMAX
+#define CTRL_FOLLOW_DIST_CM       55.0   // use the heading-tracking follower when the remaining path (incl. the 30 cm extension) is shorter than this; pure pursuit before
+#define CTRL_FOLLOW               1      // heading-tracking (Stanley-style) path follower on the curve instead of pure pursuit; env ROBO_FOLLOW=0/1
+#define CTRL_CURVE_R_CM           24.0   // curve start: the chord to the strike pose must be at least R * (turn angle in rad) long (a 126 deg turn needs ~53 cm), else merge legs / go straight
+#define CTRL_CURVE_MAX_TURN_RAD   3.2    // use the curve only if the last segment is within ~100 deg of the shot direction (else it would loop)
 #define CTRL_CURVE_LOOK_MIN_CM    14.0   // carrot look-ahead (speed dependent)
 #define CTRL_CURVE_LOOK_MAX_CM    30.0
 #define CTRL_CURVE_OPP_CM         60.0   // use the curved approach only if the opponent is farther than this from the ball (0 = always); env ROBO_CURVE_OPP_CM
@@ -245,7 +249,8 @@
 #define SWING_TRIGGER_F_CM        11.6   // swing when the ball centre is at most this far ahead of the (predicted) axle (comb face 7.4 + ball radius 3.5 = 10.9 when touching) ...
 #define SWING_TRIGGER_MIN_F_CM    6.0
 #define SWING_LAT_CM              4.5    // ... within this of the robot's axis ...
-#define SWING_HEAD_RAD            0.10   // ... and the heading within this of the shot direction
+#define SWING_AIM_BIAS_DEG        4.6    // swinger aim calibration: the robot must point this many degrees (+ = same sense as psi) BEYOND the shot direction for the ball to leave on it. Lab log 20261205_203541 (20 kicks): ball direction error = -6.4 deg - 1.4 x heading error (r = -0.75) -> offset = 6.4/1.4. PER ROBOT BUILD: re-measure with scripts/swing_bias.py after any change to the arm/funnel; env ROBO_SWING_BIAS_DEG
+#define SWING_HEAD_RAD            0.08   // ... and the heading within this of the shot direction
 #define SWING_APPROACH_V          32.0   // final approach speed (cm/s)
 #define SWING_KICK_S              0.30
 #define SWING_RETURN_S            0.85\

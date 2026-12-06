@@ -116,6 +116,32 @@ static void swing_update(Brain *b, double now) {   // runs every frame, also whe
     else if (b->swing_stage == 2 && now - b->swing_t >= 0.05) swing_set(b, 3, 25, now);
     else if (b->swing_stage == 3 && now - b->swing_t >= SWING_RETURN_S) swing_set(b, 0, 0, now);
 }
+// ---- adaptive swinger aim bias: after every direct kick compare the direction the ball LEFT in with the aim and correct the bias estimate ----
+// Lab fit (20 kicks, log 20261205_203541): ball direction error = a + B*heading_error with B = -1.39 (funnel amplification) and a = -6.4 deg; the bias that cancels it is a/B. Per kick:
+// a_k = error - B*heading_error_at_fire, bias_k = a_k/B, bias += mu*(bias_k - bias) (clamped). The heading offset moves between sessions (-1..-2.7 deg in the logs), so a fixed constant drifts.
+static double swing_bias_deg(Brain *b) {
+    if (!b->sb_init) { const char *eb = getenv("ROBO_SWING_BIAS_DEG"); b->sb_deg = eb ? atof(eb) : SWING_AIM_BIAS_DEG; b->sb_init = 1; }
+    return b->sb_deg;
+}
+static void swing_adapt_update(Brain *b, const World *w, double now) {
+    if (!b->kk_on) return;
+    if (now - b->kk_t > 2.0) { b->kk_on = 0; return; }
+    if (!w->ball.valid) return;
+    Vec2 bp = w->ball.pos;
+    if (!b->kk_have0) {
+        if (b->kk_pv && now - b->kk_pt > 0 && now - b->kk_pt < 0.1) { double sp = dist(bp, b->kk_pp) / (now - b->kk_pt); if (sp > 45 && sp < 170) { b->kk_p0 = b->kk_pp; b->kk_t0 = b->kk_pt; b->kk_have0 = 1; } }
+        b->kk_pp = bp; b->kk_pt = now; b->kk_pv = 1;
+    } else if (now - b->kk_t0 >= 0.3) {
+        double dirb = atan2(bp.y - b->kk_p0.y, bp.x - b->kk_p0.x), dira = atan2(b->kk_aim.y - b->kk_p0.y, b->kk_aim.x - b->kk_p0.x), e = wrap(dirb - dira) * 57.29578, he = b->kk_he * 57.29578;
+        if (fabs(e) < 25.0 && fabs(he) < 12.0 && dist(bp, b->kk_p0) > 12.0) {   // a clean launch (deflections / pushes are ignored)
+            const double B = -1.39; double ak = e - B * he, bk = ak / B; if (bk < -3.0) bk = -3.0; if (bk > 9.0) bk = 9.0;
+            double old_b = swing_bias_deg(b); static double mu = -1; if (mu < 0) { const char *em = getenv("ROBO_SWING_ADAPT_MU"); mu = em ? atof(em) : 0.10; }
+            if (!getenv("ROBO_SWING_ADAPT") || atof(getenv("ROBO_SWING_ADAPT")) != 0) b->sb_deg = old_b + mu * (bk - old_b);
+            fprintf(stderr, "[swing-bias] kick error %+.1f deg at heading error %+.1f deg -> bias %.2f -> %.2f deg\n", e, he, old_b, b->sb_deg);
+        }
+        b->kk_on = 0;
+    }
+}
 static void swing_fire(Brain *b, double now, int bank) { swing_set(b, 1, -(int)env_d(bank ? "ROBO_SWING_BANK_POWER" : "ROBO_SWING_POWER", bank ? SWING_BANK_POWER : SWING_POWER), now); }
 
 static int curve_enabled(void) { static int c = -1; if (c < 0) { const char *e = getenv("ROBO_CURVE"); c = e ? (e[0] != '0') : CTRL_CURVE; } return c; }
@@ -129,37 +155,65 @@ static void new_plan(Brain *b, const PlanIn *pin, Plan np, int ok, double now) {
     b->wp_i = 0; b->gear = 1; b->phase = PH_TRANSIT; b->phase_t = now; b->align_ok = 0; b->contact = 0;
     // Smooth approach path: self -> planned waypoints -> GATE (a point on the shot line CURVE_GATE_CM behind the strike pose) -> strike pose. Following it with a leading carrot rounds the corners and
     // arrives on the shot line already moving and aligned, instead of stopping at the pose and pivoting.
-    b->npath = 0; b->seg = 0; b->curve_ok = 0; b->orb_sign = 0;
+    b->npath = 0; b->seg = 0; b->curve_ok = 0; b->orb_sign = 0; b->rev_in = 0; b->rev_from = 0;
     // the curve helps in an open field but costs goals next to a defender (sim, static defender: 288 -> 246 of 600): with the opponent within ROBO_CURVE_OPP_CM of the ball use the plain waypoint driver
     int curve_opp_ok = !pin->opp_valid || hypot(pin->opp_pos.x - pin->ball_pos.x, pin->opp_pos.y - pin->ball_pos.y) > env_d("ROBO_CURVE_OPP_CM", CTRL_CURVE_OPP_CM);
     if (ok && curve_enabled() && curve_opp_ok && !np.reverse && np.kind == PLAN_DIRECT && np.nwp >= 1) {
         b->path[b->npath++] = pin->self_pos;
         for (int i = 0; i < np.nwp - 1; i++) b->path[b->npath++] = np.wp[i];
-        Vec2 S = np.wp[np.nwp - 1], u = np.push_dir, prev = b->path[b->npath - 1];
+        Vec2 S = np.wp[np.nwp - 1], u = np.push_dir;
+        // MERGE LEGS: the visibility path usually ends with a short hop (a waypoint beside the ball, then the strike pose 5-15 cm further): too short to curve, so the long approach was never smoothed and the robot
+        // arrived sideways (sim, corner start + ball in the centre: 'leg too short' with 70-98 deg turns). If the last leg is too short or turns too sharply, drop trailing waypoints and start the curve at an
+        // earlier path point instead (the clearance check on the curve samples keeps it off the ball, the walls and the opponent). env ROBO_CURVE_MERGE=0 = last leg only.
+        int jb = b->npath - 1;
+        { static int mg = -1; if (mg < 0) { const char *e = getenv("ROBO_CURVE_MERGE"); mg = e ? (e[0] != '0') : 1; }
+          double ml = env_d("ROBO_CURVE_MINLEG", 15.0), mt = env_d("ROBO_CURVE_MAXTURN", CTRL_CURVE_MAX_TURN_RAD);
+          if (mg) for (int jj = b->npath - 1; jj >= 0; jj--) { Vec2 pj = b->path[jj]; double Lj = hypot(S.x - pj.x, S.y - pj.y); if (Lj < 1e-6) continue;
+              double tj = acos(clampd2(((S.x - pj.x) * u.x + (S.y - pj.y) * u.y) / Lj, -1.0, 1.0)); if (Lj > fmax(ml, env_d("ROBO_CURVE_R", CTRL_CURVE_R_CM) * tj) && tj < mt) { jb = jj; break; } } }   // the leg must be long enough to TURN tj rad at a radius the robot can drive at curve speed
+        Vec2 prev = b->path[jb];
         // (tried 2026-12-05: ending short-leg curves closer to the ball - ROBO_CURVE_ADVANCE - made things much worse: the robot arrives inside the ball's keep-out zone, goals 463 -> 286-419 of 500; removed)
         // Last segment as a cubic Hermite curve prev -> S ending TANGENT to the shot direction u: the robot arrives on the shot line already pointing along it (no stop-and-pivot), from whichever side the path came.
         double L = hypot(S.x - prev.x, S.y - prev.y); Vec2 dir = {L > 1e-9 ? (S.x - prev.x) / L : 1.0, L > 1e-9 ? (S.y - prev.y) / L : 0.0};
         // START tangent = the robot's own heading (when it points roughly at the strike pose): the curve then begins where the robot IS pointing, so driving it is one continuous motion with no turn-first phase.
         Vec2 t0 = dir; { static int ht = -1; if (ht < 0) { const char *e = getenv("ROBO_CURVE_HEADTAN"); ht = e ? (e[0] != '0') : 1; }
           double hl = hypot(pin->self_heading.x, pin->self_heading.y);
-          if (ht && b->npath == 1 && hl > 0.5) { Vec2 hh = {pin->self_heading.x / hl, pin->self_heading.y / hl}; if (hh.x * dir.x + hh.y * dir.y > cos(env_d("ROBO_CURVE_HEADMAX", 1.75))) t0 = hh; } }
+          if (jb < b->npath - 1 && jb > 0) { Vec2 nx = {b->path[jb + 1].x - prev.x, b->path[jb + 1].y - prev.y}; double nl = hypot(nx.x, nx.y); if (nl > 1e-6) t0 = (Vec2){nx.x / nl, nx.y / nl}; }   // merged: leave along the original leg
+          if (ht && jb == 0 && hl > 0.5) { Vec2 hh = {pin->self_heading.x / hl, pin->self_heading.y / hl}; if (hh.x * dir.x + hh.y * dir.y > cos(env_d("ROBO_CURVE_HEADMAX", 1.75))) t0 = hh; } }
         double turn = acos(clampd2(dir.x * u.x + dir.y * u.y, -1.0, 1.0));
         if (L > env_d("ROBO_CURVE_MINLEG", 15.0) && turn < env_d("ROBO_CURVE_MAXTURN", CTRL_CURVE_MAX_TURN_RAD)) {
             Vec2 smp[CTRL_CURVE_SAMPLES]; int ok_s = 1; double clr = BALL_RADIUS_CM + BOT_RADIUS_CM + 3.0, oclr = OPP_RADIUS_CM + BOT_RADIUS_CM + 3.0;
-            double k = env_d("ROBO_CURVE_K", CTRL_CURVE_TANGENT_K);
+            double k = env_d("ROBO_CURVE_K", CTRL_CURVE_TANGENT_K), kt = fmin(k * L, env_d("ROBO_CURVE_TMAX", CTRL_CURVE_TMAX_CM));   // tangent length, capped: a long leg + a big turn made a loop 100+ cm past the strike pose (off the board)
             for (int q = 1; q <= CTRL_CURVE_SAMPLES; q++) {
                 double t = (double)q / CTRL_CURVE_SAMPLES, t2 = t * t, t3 = t2 * t, h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + t, h01 = -2 * t3 + 3 * t2, h11 = t3 - t2;
-                Vec2 P = {h00 * prev.x + h10 * k * L * t0.x + h01 * S.x + h11 * k * L * u.x, h00 * prev.y + h10 * k * L * t0.y + h01 * S.y + h11 * k * L * u.y};
+                Vec2 P = {h00 * prev.x + h10 * kt * t0.x + h01 * S.x + h11 * kt * u.x, h00 * prev.y + h10 * kt * t0.y + h01 * S.y + h11 * kt * u.y};
                 if (hypot(P.x - pin->ball_pos.x, P.y - pin->ball_pos.y) < clr || !field_robot_ok(&pin->f, P, 9.0) || (pin->opp_valid && hypot(P.x - pin->opp_pos.x, P.y - pin->opp_pos.y) < oclr)) { ok_s = 0; break; }
                 smp[q - 1] = P;
             }
-            if (ok_s) { for (int q = 0; q < CTRL_CURVE_SAMPLES - 1; q++) b->path[b->npath++] = smp[q]; }
+            if (ok_s) { b->npath = jb + 1; for (int q = 0; q < CTRL_CURVE_SAMPLES - 1; q++) b->path[b->npath++] = smp[q]; }
             b->plan_cat = ok_s ? 1 : 4;
             if (getenv("CURVE_DEBUG")) fprintf(stderr, "curve plan: L=%.0f turn=%.0f deg -> %s\n", L, turn * 57.3, ok_s ? "HERMITE" : "samples blocked (ball/wall/opp clearance)");
-        } else { b->plan_cat = L <= env_d("ROBO_CURVE_MINLEG", 15.0) ? 2 : 3; } if (getenv("CURVE_DEBUG") && !(L > env_d("ROBO_CURVE_MINLEG", 15.0) && turn < env_d("ROBO_CURVE_MAXTURN", CTRL_CURVE_MAX_TURN_RAD))) fprintf(stderr, "curve plan: L=%.0f turn=%.0f deg -> straight (%s) [oldphase=%d had=%d age=%.1f dball=%.0f]\n", L, turn * 57.3, L <= 15.0 ? "leg too short" : "turn too big", old_phase, had_plan, old_age, hypot(pin->self_pos.x - pin->ball_pos.x, pin->self_pos.y - pin->ball_pos.y));
+        } else {
+            b->plan_cat = L <= env_d("ROBO_CURVE_MINLEG", 15.0) ? 2 : 3;
+            // REVERSE-IN: the last leg runs almost AGAINST the shot direction (the robot is on the goal side of the ball and goes round it to the strike pose): a forward curve would be a U-turn. Back into the
+            // strike pose instead: the robot keeps FACING the shot direction the whole way (it drives along -u), so it arrives aligned with nothing left to turn. Hermite whose end tangent is -u.
+            static int revin = -1; if (revin < 0) { const char *e = getenv("ROBO_REVIN"); revin = e ? (e[0] != '0') : 1; }
+            if (revin && L > env_d("ROBO_CURVE_MINLEG", 15.0) && (M_PI - turn) < env_d("ROBO_REVIN_MAX", 1.2)) {
+                Vec2 smp[CTRL_CURVE_SAMPLES]; int ok_s = 1; double clr = BALL_RADIUS_CM + BOT_RADIUS_CM + 3.0, oclr = OPP_RADIUS_CM + BOT_RADIUS_CM + 3.0, k = env_d("ROBO_CURVE_K", CTRL_CURVE_TANGENT_K);
+                Vec2 t0r = dir, ue = {-u.x, -u.y}; double hl2 = hypot(pin->self_heading.x, pin->self_heading.y);
+                if (b->npath == 1 && hl2 > 0.5) { Vec2 bk = {-pin->self_heading.x / hl2, -pin->self_heading.y / hl2}; if (bk.x * dir.x + bk.y * dir.y > cos(1.75)) t0r = bk; }   // the robot's rear points along its start
+                for (int q = 1; q <= CTRL_CURVE_SAMPLES && ok_s; q++) {
+                    double t = (double)q / CTRL_CURVE_SAMPLES, t2 = t * t, t3 = t2 * t, h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + t, h01 = -2 * t3 + 3 * t2, h11 = t3 - t2;
+                    Vec2 P = {h00 * prev.x + h10 * k * L * t0r.x + h01 * S.x + h11 * k * L * ue.x, h00 * prev.y + h10 * k * L * t0r.y + h01 * S.y + h11 * k * L * ue.y};
+                    if (hypot(P.x - pin->ball_pos.x, P.y - pin->ball_pos.y) < clr || !field_robot_ok(&pin->f, P, 9.0) || (pin->opp_valid && hypot(P.x - pin->opp_pos.x, P.y - pin->opp_pos.y) < oclr)) ok_s = 0;
+                    else smp[q - 1] = P;
+                }
+                if (ok_s) { b->rev_from = b->npath - 1; for (int q = 0; q < CTRL_CURVE_SAMPLES - 1; q++) b->path[b->npath++] = smp[q]; b->rev_in = 1; b->plan_cat = 5; }
+                if (getenv("CURVE_DEBUG")) fprintf(stderr, "curve plan: L=%.0f turn=%.0f deg -> %s\n", L, turn * 57.3, ok_s ? "REVERSE-IN" : "reverse-in blocked");
+            } else if (getenv("CURVE_DEBUG")) fprintf(stderr, "curve plan: L=%.0f turn=%.0f deg -> straight (%s)\n", L, turn * 57.3, L <= env_d("ROBO_CURVE_MINLEG", 15.0) ? "leg too short" : "turn too big");
+        }
         b->path[b->npath++] = S; b->curve_ok = 1; b->path_ext = 0;
         { double ext = env_d("ROBO_CURVE_EXT", CTRL_CURVE_EXT_CM);   // virtual extension of the path beyond the strike pose along the shot line: with the carrot ahead on it, the robot keeps converging ONTO the line and arrives pointing along it
-          if (ext > 0 && b->npath < PLAN_MAX_WP + 12) { b->path[b->npath++] = (Vec2){S.x + u.x * ext, S.y + u.y * ext}; b->path_ext = ext; } }
+          if (ext > 0 && !b->rev_in && b->npath < PLAN_MAX_WP + 12) { b->path[b->npath++] = (Vec2){S.x + u.x * ext, S.y + u.y * ext}; b->path_ext = ext; } }
     }
 }
 // carrot point on the polyline: project pos onto the current segment (advancing segments), then walk `ld` cm further along the path. *remaining = path length left from the projection to the end.
@@ -243,15 +297,52 @@ static Motion steer_curve(Vec2 pos, double psi, Vec2 carrot, double vmax, double
     return m;
 }
 
+// Heading-tracking path follower (Stanley-style). Pure pursuit steers at a point ahead on the path, so it cuts the inside of every curve and arrives pointing wherever the last chord points (lab / sim: the curve
+// was driven but the robot arrived ~90 deg off the shot line and had to stop and pivot). This one steers the HEADING to the path tangent at the nearest path point, adds a cross-track term that pulls the robot
+// back onto the path, and feeds forward the path curvature (otherwise a first-order heading loop lags a turning path by ~1 rad). The extension beyond the strike pose runs along the shot line, so the end
+// heading is the shot direction. env ROBO_FOLLOW=0 = old pure pursuit; ROBO_FOLLOW_K = cross-track gain.
+static Motion steer_stanley(Brain *b, Vec2 pos, double psi, double vmax) {
+    int n = b->npath, sg = b->seg; if (sg > n - 2) sg = n - 2; if (sg < 0) sg = 0;
+    Vec2 a = b->path[sg], c = b->path[sg + 1]; double Ls = hypot(c.x - a.x, c.y - a.y); if (Ls < 1e-6) Ls = 1e-6;
+    double thT = atan2(c.y - a.y, c.x - a.x), t = ((pos.x - a.x) * (c.x - a.x) + (pos.y - a.y) * (c.y - a.y)) / (Ls * Ls); t = t < 0 ? 0 : (t > 1 ? 1 : t);
+    double th = thT, kappa = 0.0;
+    if (sg + 2 < n) { Vec2 d = b->path[sg + 2]; double L2 = hypot(d.x - c.x, d.y - c.y); if (L2 > 1e-6) { double thN = atan2(d.y - c.y, d.x - c.x), dth = wrap(thN - thT); th = thT + t * dth; kappa = dth / (0.5 * (Ls + L2)); } }
+    Vec2 q = {a.x + t * (c.x - a.x), a.y + t * (c.y - a.y)};
+    double ct = -(pos.x - q.x) * sin(thT) + (pos.y - q.y) * cos(thT);                  // offset of the robot along (path direction + 90 deg)
+    static double kct = -1; if (kct < 0) kct = env_d("ROBO_FOLLOW_K", 5.0);
+    double v0 = fmax(12.0, vmax), thd = th - atan(kct * ct / (0.5 * v0 + 8.0)), e = wrap(thd - psi);
+    Motion m = {0, 0}; double cs = cos(e); cs = cs < 0 ? 0 : cs;
+    double v = vmax * cs * cs; if (fabs(kappa) > 1e-4) { double vl = 0.8 * CTRL_W_MAX / fabs(kappa); if (v > vl) v = vl; }   // a tight curve needs a lower speed so that the turn rate can follow
+    if (v < 12.0) v = 12.0;
+    m.v = v; m.w = clampd2(CTRL_K_HEAD * e + v * kappa, -CTRL_W_MAX, CTRL_W_MAX);
+    return m;
+}
+// same as steer_curve but driving BACKWARD toward the carrot (the robot's rear leads; its heading is the carrot direction + pi): used on a reverse-in leg
+static Motion steer_curve_rev(Vec2 pos, double psi, Vec2 carrot, double vmax, double pivot_rad) {
+    Motion m = {0, 0}; double th = atan2(carrot.y - pos.y, carrot.x - pos.x), e = wrap(th + M_PI - psi);
+    if (fabs(e) > pivot_rad) {
+        static double arc_v = -1; if (arc_v < 0) { const char *a = getenv("ROBO_CURVE_ARC_V"); arc_v = a ? atof(a) : CTRL_CURVE_ARC_V; }
+        if (arc_v > 0 && fabs(e) < env_d("ROBO_CURVE_ARC_MAX", CTRL_CURVE_ARC_MAX_RAD)) { m.v = -arc_v; m.w = e > 0 ? CTRL_W_MAX : -CTRL_W_MAX; return m; }
+        return pivot(e, align_tol());
+    }
+    double c = cos(e); c = c < 0 ? 0 : c;
+    m.v = -vmax * c * c; if (m.v > -12.0) m.v = -12.0;
+    m.w = clampd2(CTRL_K_HEAD * e, -CTRL_W_MAX, CTRL_W_MAX);
+    return m;
+}
+
 // the curve follower is forward-only: with the carrot BEHIND the robot it could only spin, drive, spin again (lab 2026-12-05: reversing fell from ~20% to 7% of the attack time once ROBO_CURVE was on).
 // Same gear rule as the waypoint driver (steer_to_point): back up toward a carrot that is clearly behind (rear error smaller than the front error by 0.35 rad), drive forward otherwise. env ROBO_CURVE_REVERSE=0 = forward only.
 static Motion steer_curve_gear(Brain *b, Vec2 pos, double psi, Vec2 carrot, double vmax, double pivot_rad) {
+    if (b->rev_in && b->seg >= b->rev_from) { b->gear = -1; return steer_curve_rev(pos, psi, carrot, 0.85 * vmax, pivot_rad); }   // on a planned reverse-in leg
     static int rev_ok = -1; if (rev_ok < 0) { const char *e = getenv("ROBO_CURVE_REVERSE"); rev_ok = e ? (e[0] != '0') : 1; }
     double th = atan2(carrot.y - pos.y, carrot.x - pos.x), ef = wrap(th - psi), er = wrap(th + M_PI - psi);
     if (!rev_ok) b->gear = 1;
     else if (b->gear >= 0 && fabs(er) < fabs(ef) - 0.35) b->gear = -1;
     else if (b->gear < 0 && fabs(ef) < fabs(er) - 0.35) b->gear = 1;
     if (b->gear < 0) { int g = -1, arr; Motion m = steer_to_point(pos, psi, carrot, &g, -1, vmax, 0.0, &arr); return m; }
+    { static int fo = -1; if (fo < 0) { const char *e = getenv("ROBO_FOLLOW"); fo = e ? (e[0] != '0') : CTRL_FOLLOW; }
+      if (fo && b->curve_ok && b->npath >= 2 && fabs(ef) < pivot_rad && b->path_rem < env_d("ROBO_FOLLOW_DIST", CTRL_FOLLOW_DIST_CM)) return steer_stanley(b, pos, psi, vmax); }   // heading tracking only for the final stretch: cutting corners earlier is faster
     return steer_curve(pos, psi, carrot, vmax, pivot_rad);
 }
 
@@ -299,10 +390,11 @@ static void sanitize_agent(Agent *a, int robot) {
 void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
     Motion m = {0, 0}; BrainDbg d; memset(&d, 0, sizeof d);
     World w_clean = *w_in; const World *w = &w_clean;
-    sanitize_agent(&w_clean.self, 1); sanitize_agent(&w_clean.opp, 0);   // only OUR heading is used (the opponent heading may legitimately be (0,0)) sanitize_agent(&w_clean.ball, 0);
+    // only OUR heading is used (the opponent heading may legitimately be (0,0)); NB keep the comment on its OWN line: a trailing comment here once swallowed the ball call below
+    sanitize_agent(&w_clean.self, 1); sanitize_agent(&w_clean.opp, 0); sanitize_agent(&w_clean.ball, 0);
     if (!isfinite(w_clean.now)) { w_clean.now = b->have_plan ? b->plan_t : 0.0; }
     double now = w->now;
-    swing_update(b, now);
+    swing_update(b, now); swing_adapt_update(b, w, now);
     Field f = field_from_world(w);
 
     // ---- self lost: hold the last command briefly, then stop (cannot steer without a pose) ----
@@ -454,11 +546,11 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
             if (field_used) break;
             if (b->curve_ok && b->npath >= 2) {
                 double rem = 0, ld = clampd2(CTRL_CURVE_LOOK_MIN_CM + 0.4 * fabs(b->last_motion.v), CTRL_CURVE_LOOK_MIN_CM, CTRL_CURVE_LOOK_MAX_CM);
-                Vec2 carrot = path_carrot(b, self, ld, &rem); d.target = carrot;
-                if (rem - b->path_ext < CTRL_CURVE_ARRIVE_CM) {   // at the strike pose: strike straight away if already aligned and on the shot line, else the old stop-and-pivot
+                Vec2 carrot = path_carrot(b, self, ld, &rem); d.target = carrot; b->path_rem = rem;
+                if (rem - b->path_ext < env_d("ROBO_CURVE_ARRIVE", CTRL_CURVE_ARRIVE_CM)) {   // at the strike pose: strike straight away if already aligned and on the shot line, else the old stop-and-pivot
                     Vec2 uu = p->push_dir; double lat = fabs((self.x - ball.x) * uu.y - (self.y - ball.y) * uu.x), eh = fabs(wrap(p->approach_heading - psi));
                     if (getenv("CURVE_DEBUG")) fprintf(stderr, "curve arrive[cat=%d]: eh=%.0f deg lat=%.1f cm v=%.1f npath=%d -> %s\n", b->plan_cat, eh * 57.3, lat, b->last_motion.v, b->npath, (eh < env_d("ROBO_CURVE_ALIGN", CTRL_CURVE_ALIGN_RAD) && lat < env_d("ROBO_CURVE_LAT", CTRL_CURVE_LAT_CM)) ? "STRIKE" : "ALIGN");
-                    if (eh < env_d("ROBO_CURVE_ALIGN", CTRL_CURVE_ALIGN_RAD) && lat < env_d("ROBO_CURVE_LAT", CTRL_CURVE_LAT_CM)) { b->phase = PH_STRIKE; b->phase_t = now; b->strike_ball0 = ball; b->contact = 0; b->gear = 1; }
+                    if (eh < (b->rev_in ? env_d("ROBO_REVIN_ALIGN", 0.5) : env_d("ROBO_CURVE_ALIGN", CTRL_CURVE_ALIGN_RAD)) && lat < (b->rev_in ? env_d("ROBO_REVIN_LAT", 6.0) : env_d("ROBO_CURVE_LAT", CTRL_CURVE_LAT_CM))) { b->phase = PH_STRIKE; b->phase_t = now; b->strike_ball0 = ball; b->contact = 0; b->gear = 1; }
                     else { b->phase = PH_ALIGN; b->phase_t = now; b->align_ok = 0; }
                     m = (Motion){0, 0}; if (b->phase == PH_STRIKE) m = steer_curve(self, psi, carrot, CTRL_V_STRIKE, CTRL_CURVE_PIVOT_RAD);
                     break;
@@ -493,12 +585,14 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
             int g = p->reverse ? -1 : 1;
             if (p->unstick && b->contact && (p->carry_dir.x != 0 || p->carry_dir.y != 0)) la = (Vec2){self.x + p->carry_dir.x * 30.0, self.y + p->carry_dir.y * 30.0};   // ball is on the comb: curve away from the wall carrying it
             int swing_strike = swing_enabled() && (p->kind == PLAN_DIRECT || p->kind == PLAN_BANK) && !p->reverse && !p->unstick;
+            double sbias = swing_strike ? swing_bias_deg(b) * M_PI / 180.0 : 0.0;   // adaptive (see swing_adapt_update); may be 0 or negative
+            if (swing_strike && sbias != 0.0) { double ca = cos(sbias), sa = sin(sbias); Vec2 ub = {u.x * ca - u.y * sa, u.x * sa + u.y * ca}; la = (Vec2){proj.x + ub.x * 20.0, proj.y + ub.y * 20.0}; }   // aim the heading at (shot direction + bias): that is where the swinger's ball really goes along the shot line
             m = steer_to_point(self, psi, la, &g, g, p->unstick ? p->v_strike : (swing_strike ? env_d("ROBO_SWING_V", SWING_APPROACH_V) : CTRL_V_STRIKE), 1.0, &arr); d.target = la;
             if (swing_strike && b->swing_stage == 0 && (w->ball.valid || b->mem.state == BALL_VISIBLE)) {   // swinger shot: the ball is TOUCHING the comb (it has been pushed along) and we point along the shot: kick while still creeping forward
                 double fb = (ball.x - self.x) * cos(psi) + (ball.y - self.y) * sin(psi), lb = -(ball.x - self.x) * sin(psi) + (ball.y - self.y) * cos(psi);
-                if (fb <= env_d("ROBO_SWING_TRIG_F", SWING_TRIGGER_F_CM) && fb >= SWING_TRIGGER_MIN_F_CM && fabs(lb) <= SWING_LAT_CM && fabs(wrap(p->approach_heading - psi)) <= env_d("ROBO_SWING_HEAD", SWING_HEAD_RAD)) {
+                if (fb <= env_d("ROBO_SWING_TRIG_F", SWING_TRIGGER_F_CM) && fb >= SWING_TRIGGER_MIN_F_CM && fabs(lb) <= SWING_LAT_CM && fabs(wrap(p->approach_heading + sbias - psi)) <= env_d("ROBO_SWING_HEAD", SWING_HEAD_RAD)) {
                     if (getenv("SWING_DBG")) fprintf(stderr, "SWINGFIRE t=%.3f f=%.1f l=%.1f head_err=%.1f v=%.1f kind=%d aim=(%.0f,%.0f) ball=(%.1f,%.1f) self=(%.1f,%.1f)\n", now, fb, lb, wrap(p->approach_heading - psi) * 57.3, b->last_motion.v, p->kind, p->aim_point.x, p->aim_point.y, ball.x, ball.y, self.x, self.y);
-                    swing_fire(b, now, p->kind == PLAN_BANK); b->swing_carry_until = now + env_d("ROBO_SWING_CARRY_S", SWING_CARRY_S); }   // do NOT stop: keep creeping so the ball rides on the comb through the kick latency
+                    swing_fire(b, now, p->kind == PLAN_BANK); if (p->kind == PLAN_DIRECT) { b->kk_on = 1; b->kk_t = now; b->kk_aim = p->aim_point; b->kk_he = wrap(p->approach_heading - psi); b->kk_have0 = 0; b->kk_pv = 0; } b->swing_carry_until = now + env_d("ROBO_SWING_CARRY_S", SWING_CARRY_S); }   // do NOT stop: keep creeping so the ball rides on the comb through the kick latency
             }
             if (swing_strike && b->swing_carry_until > 0 && now >= b->swing_carry_until) { b->swing_carry_until = 0; b->phase = PH_FOLLOW; b->phase_t = now; m = (Motion){0, 0}; break; }
             if (!b->contact && w->ball.valid && dist(w->ball.pos, b->strike_ball0) > 6.0) { b->contact = 1; b->contact_t = now; }
