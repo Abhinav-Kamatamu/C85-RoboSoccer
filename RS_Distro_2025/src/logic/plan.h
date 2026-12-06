@@ -16,7 +16,7 @@
 
 #include "field.h"
 
-typedef enum { PLAN_NONE = 0, PLAN_DIRECT, PLAN_BANK, PLAN_REVERSE_DIRECT, PLAN_WALL_PUSH } PlanKind;   // WALL_PUSH: ball hugging a wall, free it along the wall
+typedef enum { PLAN_NONE = 0, PLAN_DIRECT, PLAN_BANK, PLAN_REVERSE_DIRECT, PLAN_WALL_PUSH, PLAN_WALL_TRAP } PlanKind;   // WALL_PUSH: ball hugging a wall, free it along the wall
 
 typedef struct { Vec2 c; double r; } PlanCircle;
 

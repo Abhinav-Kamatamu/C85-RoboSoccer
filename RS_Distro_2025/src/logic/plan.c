@@ -176,7 +176,7 @@ static void consider(const PlanIn *in, PlanKind kind, int reverse, Vec2 u, Vec2 
             double dcon2 = reverse ? BOT_REAR_CM + BOT_PLATE_OVERHANG_CM + BALL_RADIUS_CM : 16.0;
             Vec2 C = {in->ball_pos.x - u.x * dcon2, in->ball_pos.y - u.y * dcon2};
             double dc = len2(C, in->opp_pos);
-            if (dc < OPP_RADIUS_CM + BOT_RADIUS_CM - 2.0) continue;
+            if (dc < OPP_RADIUS_CM + BOT_RADIUS_CM - 2.0 && kind != PLAN_WALL_TRAP) continue;
             risk += fmax(0.0, (OPP_RADIUS_CM + BOT_RADIUS_CM + 12.0) - dc) / 14.0;
         }
         double t_opp_ball = in->opp_valid ? fmax(0.0, len2(in->opp_pos, in->ball_pos) - OPP_RADIUS_CM - BALL_RADIUS_CM) / fmax(in->opp_speed, 1.0) : 1e9;
@@ -185,7 +185,7 @@ static void consider(const PlanIn *in, PlanKind kind, int reverse, Vec2 u, Vec2 
         double cost = t_us + 5.0 * fmax(-1.0, fmin(3.0, slack)) + 2.0 * risk + 2.0 * p_lose + (kind == PLAN_BANK ? 4.0 : 0.0) + (kind == PLAN_WALL_PUSH ? 3.0 : 0.0) + (reverse ? 1.5 : 0.0) + 0.6 * aim_off01;
         // Accuracy: the ball leaves with an angular scatter of ~PLAN_AIM_SIGMA_RAD (measured push runs: ~10 deg std), so the sideways spread at the goal grows with the shot length.
         // p_in = probability the ball crosses the mouth line between the posts; a miss costs about PLAN_MISS_COST_S (the ball goes back into play). Reverse strikes (no funnel) scatter more.
-        if (kind != PLAN_WALL_PUSH) {
+        if (kind != PLAN_WALL_PUSH && kind != PLAN_WALL_TRAP) {
             double Ltot = 0; for (int i = 0; i < ns; i++) Ltot += len2(segs[i].a, segs[i].b);
             double bank_extra_sig = 0;
             if (kind == PLAN_BANK && ns == 2) {   // the wall costs speed (normal component x e) and its restitution is only known to ~+-0.1: the second leg is "longer" for the range check and adds angular scatter
@@ -267,6 +267,24 @@ int plan_shot(const PlanIn *in, Plan *out) {
     // ROBO_BANK_WALL_X=<centre x, cm> [ROBO_BANK_WALL_LEN=<cm, default 40>] only accepts bounce points that land on that wall.
     static int force_bank = -1; static double wall_y = -1e9, wall_x = -1e9, wall_len = 40.0;
     if (force_bank < 0) { const char *e = getenv("ROBO_FORCE_BANK"); force_bank = e && e[0] == '1'; const char *y = getenv("ROBO_BANK_WALL_Y"), *x = getenv("ROBO_BANK_WALL_X"), *l = getenv("ROBO_BANK_WALL_LEN"); if (y) wall_y = atof(y); if (x) wall_x = atof(x); if (l && atof(l) > 1) wall_len = atof(l); }
+    // ---- wall trap: ball on a N/S wall, or on an E/W wall between the corner and the goal ----
+    {
+        double dn = in->ball_pos.y - f->min.y, ds = f->max.y - in->ball_pos.y;
+        if (!force_bank && fmin(dn, ds) < WALL_TRAP_BAND_CM && in->ball_pos.x > f->min.x + f->depth && in->ball_pos.x < f->max.x - f->depth) {
+            Vec2 n = {0, dn < ds ? 1.0 : -1.0}, u = {0, -n.y};
+            Vec2 R = {in->ball_pos.x, in->ball_pos.y + n.y * 20.0}; Seg sg = {in->ball_pos, R};
+            ncand++; consider(in, PLAN_WALL_TRAP, 0, u, R, R, &sg, 1, 0.0, obs, nobs, out, &nfeas, NULL);
+            if (out->kind == PLAN_WALL_TRAP) { out->n_cand = ncand; out->n_feasible = nfeas; return 1; }
+        }
+        double dw = in->ball_pos.x - (f->min.x + f->depth), de = (f->max.x - f->depth) - in->ball_pos.x, qy = (in->ball_pos.y - f->min.y) / (f->max.y - f->min.y);
+        int ew_zone = (qy >= WALL_TRAP_EW_CORNER_FRAC && qy <= WALL_TRAP_EW_GOAL_FRAC) || (qy >= 1.0 - WALL_TRAP_EW_GOAL_FRAC && qy <= 1.0 - WALL_TRAP_EW_CORNER_FRAC);
+        if (!force_bank && fmin(dw, de) < WALL_TRAP_BAND_CM && ew_zone) {
+            Vec2 n = {dw < de ? 1.0 : -1.0, 0}, u = {-n.x, 0};
+            Vec2 R = {in->ball_pos.x + n.x * 20.0, in->ball_pos.y}; Seg sg = {in->ball_pos, R};
+            ncand++; consider(in, PLAN_WALL_TRAP, 0, u, R, R, &sg, 1, 0.0, obs, nobs, out, &nfeas, NULL);
+            if (out->kind == PLAN_WALL_TRAP) { out->n_cand = ncand; out->n_feasible = nfeas; return 1; }
+        }
+    }
     // ---- direct shots, forward and reverse strikes ----
     for (int k = 0; k < 7 && !force_bank; k++) {
         Vec2 aim = {xin, f->mid_y + frac[k] * hw};
@@ -301,6 +319,7 @@ int plan_shot(const PlanIn *in, Plan *out) {
     // ---- UNSTICK: the ball is pinned against a wall / in a corner (outside the goal mouth). The robot cannot get behind it (21.6 cm wide, the wall is in the way), so push it at a glancing angle
     // from the field side and let the wall bounce it back out: every direction whose contact pose (axle 16 cm behind the ball) and strike pose fit in the robot box is a candidate; the ball's
     // rest point after the bounce is predicted and scored (away from walls, not into our goal, toward theirs; a goal is best). ----
+    /*
     {
         double bwd = field_wall_dist(f, in->ball_pos); int in_strip = fabs(in->ball_pos.y - f->mid_y) < f->goal_hw + 4.0 && (in->ball_pos.x < f->min.x + f->depth + 14.0 || in->ball_pos.x > f->max.x - f->depth - 14.0);
         static int un_on = -1; if (un_on < 0) { const char *e = getenv("ROBO_UNSTICK"); un_on = e ? (e[0] != '0') : 1; }   // env ROBO_UNSTICK=0 switches the wall-unstick candidates off (A/B on the robot)
@@ -348,6 +367,7 @@ int plan_shot(const PlanIn *in, Plan *out) {
             g_unstick = 0;
         }
     }
+    */
     // ---- FREE_BALL: ball hugging a wall, or nothing else feasible (e.g. the opponent camps beside the ball): push it along one of 8 directions, striking from
     // the side where we do not have to touch the opponent. Prefers directions toward their goal / away from ours and from the opponent. ----
     double bw = field_wall_dist(f, in->ball_pos);
