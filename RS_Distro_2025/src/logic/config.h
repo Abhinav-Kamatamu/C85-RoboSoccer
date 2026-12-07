@@ -137,6 +137,8 @@ static inline double drive_gear(void) {
 #define WALL_TRAP_WALL_CLEAR_CM   2.0
 #define WALL_TRAP_EW_CORNER_FRAC  0.1
 #define WALL_TRAP_EW_GOAL_FRAC    0.3
+#define WALL_TRAP_CORNER_PAD_CM   1.2
+#define WALL_TRAP_DRIVE_MAX_S     2.0
 
 // ---- roles / zones / lost ball (PLACEHOLDERS: roll friction + wall bounce come from ident run D) ----
 #define ZONE_S4_MAX               0.12   // normalised distance of the ball from our goal (0 = our end wall, 1 = their end wall)
@@ -348,5 +350,67 @@ static inline double field_h_cm(void) {
     const char *e = getenv("ROBOSOCCER_FIELD_H");
     return (e && atof(e) > 10.0) ? atof(e) : DEFAULT_FIELD_H_CM;
 }
+
+
+// ---- defence FSM (defence.c) - PLACEHOLDERS, tune on the robot ----
+// Three equal thirds of the board, Z3 = ours (nearest our goal), Z1 = nearest theirs
+#define DEF_ENABLE                1      // env ROBO_DEFENCE=0/1 overrides
+#define DEF_ZONE_Z3_MAX           0.3333 // normalised distance from our goal (same scale as ZONE_S*_MAX)
+#define DEF_ZONE_Z2_MAX           0.6667
+// Defence starts when (ball-to-opponent) / (ball-to-us) drops below this; per ball zone [Z1, Z2, Z3]
+#define DEF_RATIO_Z1              0.50
+#define DEF_RATIO_Z2              0.65
+#define DEF_RATIO_Z3              0.85
+#define DEF_RATIO_HYST            1.25   // defence ends when the ratio rises above (start ratio * this)
+// Opponent counts as "aiming at our goal" when |opp heading - opp->goal| is below this; per OPPONENT zone [Z1, Z2, Z3] (deg)
+#define DEF_AIM_DEG_Z1            10.0
+#define DEF_AIM_DEG_Z2            18.0
+#define DEF_AIM_DEG_Z3            30.0
+#define DEF_V_MAX_CMPS            50.0   // "full speed, no turn" run to the block point
+#define DEF_V_TAKE_CMPS           35.0   // speed while taking the ball off the opponent
+#define DEF_V_RAM_CMPS            50.0
+#define DEF_ARRIVE_CM             5.0
+#define DEF_MIN_GOAL_STANDOFF_CM  30.0   // closest the block point may be to the goal mouth centre
+#define DEF_OPP_CLEAR_CM          6.0    // extra gap kept between the block point and the opponent body
+#define DEF_BLOCK_SLACK_S         0.20   // we must beat the opponent to the block point by this much
+#define DEF_GRAB_GAP_CM           12.0   // ball surface to opponent surface gap that counts as "grabbable"
+#define DEF_TAKE_DONE_CM          22.0   // ball this close to the axle = we have it
+#define DEF_SHOT_MIN_SPEED_CMPS   40.0   // filtered ball speed that counts as a shot
+#define DEF_SHOT_MAX_ETA_S        3.0
+#define DEF_SHOT_MOUTH_MARGIN_CM  8.0
+#define DEF_SHOT_CONFIRM_FRAMES   2      // consecutive frames before a shot is believed (noise guard)
+#define DEF_RAM_COOLDOWN_S        1.5
+#define DEF_RAM_MAX_S             3.0
+#define DEF_MIN_DWELL_S           0.3    // anti-flicker: stay in a state at least this long (SHOT_GUARD excepted)
+#define DEF_BLOCK_WALL_MARGIN_CM  10.0   // block-point candidates must be this far inside the walls
+#define DEF_BLOCK_BOX_MARGIN_CM   12.0   // final block point is clamped this far inside the robot box
+#define DEF_BLOCK_SCAN_STEP_CM    2.0    // step along the opponent->goal line when searching for the block point
+#define DEF_BLOCK_FALLBACK_CM     45.0   // block point distance from the mouth when nothing is feasible
+#define DEF_TARGET_SMOOTH         0.5    // weight of the new block point vs the previous one (1 = no smoothing)
+#define DEF_FACE_TOL_RAD          0.25   // facing the ball while holding
+#define DEF_HOLD_ARRIVE_FACTOR    1.5    // HOLD tolerance = this * DEF_ARRIVE_CM (hysteresis vs INTERCEPT)
+#define DEF_INTERCEPT_MAX_S       5.0
+#define DEF_HOLD_TAKE_DELAY_S     0.2    // on the line this long before TAKE_BALL
+#define DEF_TAKE_ARRIVE_CM        4.0
+#define DEF_TAKE_LOST_FRAC        0.6    // TAKE_BALL fails when the gap falls below this * DEF_GRAB_GAP_CM
+#define DEF_TAKE_MAX_S            3.0
+#define DEF_RAM_LEAD_S            0.3    // aim this far ahead of the opponent's velocity
+#define DEF_RAM_CONTACT_PAD_CM    3.0    // contact = centre distance < radii + this
+#define DEF_RAM_CONTACT_S         0.4    // contact this long = rammed
+#define DEF_SHOT_SCAN_STEP_S      0.05
+#define DEF_SHOT_WALL_MARGIN_CM   8.0
+#define DEF_SHOT_REACH_MARGIN_S   0.10   // we must be on the ball's path this much before the ball
+#define DEF_SHOT_FALLBACK_CM      24.0   // fallback guard point in front of the mouth
+#define DEF_SHOT_HOLD_S           0.4    // shot considered over this long after the last shot frame
+#define DEF_SHOT_GUARD_MAX_S      2.5
+#define DEF_AIM_HYST              1.5    // the aim angle must exceed limit * this to count as "no longer aimed"
+#define DEF_EXIT_DEBOUNCE_S       0.30   // the reason to defend must be gone this long before returning to IDLE
+#define DEF_AVOID_PAD_CM          3.0    // extra clearance around the opponent while running to a point
+#define DEF_SHOT_LINE_CM          35.0   // shot-guard defence line: this far in front of the end wall
+#define DEF_SHOT_MIN_STANDOFF_CM  20.0   // do not move along x if the ball is nearer than this
+#define DEF_SHOT_ARRIVE_CM        7.0
+#define DEF_ENTRY_CONFIRM_S       0.15   // a new INTERCEPT/RAM candidate must persist this long before we commit (one-frame blips)
+#define DEF_HOLD_MAX_S            4.0    // holding the line this long without a TAKE_BALL: yield to the normal logic
+#define DEF_BLOCK_COOLDOWN_S      3.0    // after an INTERCEPT/HOLD timeout, no re-entry for this long
 
 #endif

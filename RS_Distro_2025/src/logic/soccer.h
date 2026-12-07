@@ -15,6 +15,7 @@
 #include "role.h"
 #include "mpc.h"
 #include "abfilter.h"
+#include "defence.h"
 
 typedef enum { PHASE_TRANSIT = 0, PHASE_ALIGN, PHASE_STRIKE, PHASE_FOLLOW } Phase;
 
@@ -136,6 +137,10 @@ typedef struct {
     int fallback_phase;
     double fallback_t;
     int fallback_tries;
+
+    // ---- defence FSM (defence.c) ----
+    DefenceFsm defence;
+    int defence_was_active;
 } Brain;
 
 typedef struct {
@@ -146,10 +151,34 @@ typedef struct {
     int zone;
     int recovering;
     int fallback;
+    int defence;                  // DefenceStateId (DEF_IDLE = not defending)
     Vec2 target;
+    // extra frame-log info
+    Vec2 ball_est;                // ball estimate used by the brain (ballmem)
+    Vec2 ball_vel_filt;           // alpha-beta filtered ball velocity
+    Vec2 opp_vel_filt;
+    Vec2 self_pred;               // predicted axle position used for control
+    double psi_pred;              // predicted heading used for control
+    int own_at_low_x;             // 1: our goal is at the low-x end
+    double opp_speed;             // opponent speed assumed this frame
+    Vec2 defence_steer;           // point the defence FSM actually steered at
+    int defence_pushing;
+    // per-frame diagnostics of every other state / filter
+    int approach;                 // TRANSIT driver: 0 none, 1 MPC, 2 vector field, 3 curved path, 4 waypoints, 5 time path
+    int recover_kind;             // 0 none, 1 outside allowed area, 2 stall recovery, 3 lost-self recovery
+    int ball_clear_active;        // ball-clear filter changed the command
+    int overlap_active;           // body-overlap reflex fired
+    int wall_limited;             // wall safety filter: 1 speed capped, 2 stopped
+    int swing_stage, trap_stage, fallback_phase, fallback_tries;
+    double plan_t_us, ball_sigma, ball_age, v_gain, w_gain;
 } BrainDbg;
 
 void brain_init(Brain *b);
 void brain_step(Brain *b, const World *w, Motion *out, BrainDbg *dbg);
+
+// One-line description of EVERY discrete state of the brain this frame (role, zone, ball belief, plan kind,
+// attack phase, TRANSIT driver, fallback, wall trap, defence FSM, recovery, swinger, active safety filters).
+// Only discrete values, so the string changes exactly when some state changes.
+void brain_describe(const BrainDbg *d, char *buf, int n);
 
 #endif

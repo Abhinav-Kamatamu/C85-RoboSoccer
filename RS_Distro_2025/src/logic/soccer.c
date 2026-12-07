@@ -3,6 +3,8 @@
 #include "config.h"
 #include "plantmap.h"
 #include "vec2.h"
+#include "steer.h"
+#include "defence.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +27,7 @@ void brain_init(Brain *b) {
     memset(b, 0, sizeof *b);
     role_init(&b->role);
     ballmem_init(&b->ball_mem);
+    defence_init(&b->defence);
     b->gear = 1;
     b->opp_speed = PLAN_OPP_SPEED_CMPS;
     b->opp_vmax = OPP_SPEED_INIT_CMPS;
@@ -42,7 +45,7 @@ void brain_init(Brain *b) {
 
 // Turn to heading error `err` (rad, + = heading angle must increase): bang-bang-ish P with a minimum
 // rate; zero inside the tolerance.
-static Motion pivot(double err, double tol) {
+Motion pivot(double err, double tol) {
     Motion m = {0, 0};
     if (fabs(err) <= tol) return m;
     double w = CTRL_K_HEAD * err;
@@ -53,8 +56,8 @@ static Motion pivot(double err, double tol) {
 
 // Drive toward a point. gear: +1 forward, -1 reverse (the rear leads). With lock_gear = 0 the gear is
 // chosen by heading error (with hysteresis; *gear_state keeps it), otherwise it is forced to lock_gear.
-static Motion steer_to_point(Vec2 pos, double psi, Vec2 target, int *gear_state, int lock_gear, double v_max,
-                             double stop_r, int *arrived) {
+Motion steer_to_point(Vec2 pos, double psi, Vec2 target, int *gear_state, int lock_gear, double v_max,
+                      double stop_r, int *arrived) {
     Motion m = {0, 0};
     double d = dist(pos, target);
     if (arrived) *arrived = d < stop_r;
@@ -990,6 +993,16 @@ static void pivot_pose(Vec2 p, double heading, double s, double angle, Vec2 *pos
     *heading_out = heading + a;
 }
 
+// Ball sitting in our funnel
+static int ball_with_us(const BallMem *mem, const World *w, Vec2 self, double psi) {
+    if (!w->ball.valid) return mem->state == BALL_UNDER_US;
+    double dx = w->ball.pos.x - self.x, dy = w->ball.pos.y - self.y;
+    double fwd = dx * cos(psi) + dy * sin(psi), lat = fabs(-dx * sin(psi) + dy * cos(psi));
+    double back = BOT_COMB_FRONT_CM, tip = BOT_FRONT_TIP_CM + BALL_RADIUS_CM;
+    if (fwd < back || fwd > tip) return 0;
+    return lat <= 2.85 + (0.5 * BOT_FULL_WIDTH_CM - 2.85) * (fwd - back) / (tip - back);
+}
+
 // Angle (0..2pi) still to turn from psi to target when turning in direction s
 static double turn_left(double target, double psi, double s) {
     double r = fmod(s * (target - psi), 2.0 * M_PI);
@@ -999,8 +1012,24 @@ static double turn_left(double target, double psi, double s) {
 // Heading the wall trap should pivot to (and the direction *sign to turn), with the ball pinned against
 // the wall in the funnel. *mid: the ball is in the middle part of a long wall; *flick: the target is a
 // 45 deg "flick" toward their goal (+1 / -1) rather than a heading along the wall (0).
-static double trap_heading(const Field *f, const World *w, Vec2 self, double psi, Vec2 ball, Vec2 u,
+static double trap_heading(const Field *f, const World *w, Vec2 self, double psi, Vec2 ball, Vec2 u, int corner, int nudge,
                            double *sign, int *mid, int *flick) {
+    if (nudge) {
+        // Nudge into their goal
+        Vec2 goal = field_goal_mouth_centre(f, 0);
+        double inner = ball.y >= f->mid_y ? -M_PI / 2 : M_PI / 2, s = wrap(inner - psi) >= 0 ? 1.0 : -1.0;
+        *mid = 0;
+        *flick = (int)s;
+        *sign = s;
+        return atan2(goal.y - self.y, goal.x - self.x) + s * M_PI / 4;
+    }
+    if (corner) {
+        double side = fabs(u.x) > 0.5 ? (ball.y >= f->mid_y ? M_PI / 2 : -M_PI / 2) : (ball.x >= 0.5 * (f->min.x + f->max.x) ? 0.0 : M_PI);
+        *mid = 0;
+        *flick = 0;
+        *sign = wrap(side - psi) >= 0 ? 1.0 : -1.0;
+        return side;
+    }
     if (fabs(u.x) > 0.5) {
         // Ball on an end wall: flick toward their goal if that is within half a turn, else turn out along the wall
         Vec2 goal = field_goal_mouth_centre(f, 0);
@@ -1148,6 +1177,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                 motion.v = toward_centre >= 0 ? 18.0 : -18.0;
             }
             info.recovering = 1;
+            info.recover_kind = 3;
         }
         *out = motion;
         if (dbg) *dbg = info;
@@ -1301,6 +1331,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         motion = steer_to_point(self, psi, target, &gear, 0, 25.0, 3.0, &arrived);
         b->gear = gear;
         info.recovering = 1;
+        info.recover_kind = 1;
         b->last_override_t = now;
         info.target = target;
         handled = 1;
@@ -1310,6 +1341,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
     if (!handled && now < b->recover_until) {
         motion = (Motion){b->last_motion.v >= 0 ? -25.0 : 25.0, 0};
         info.recovering = 1;
+        info.recover_kind = 2;
         b->last_override_t = now;
         handled = 1;
     }
@@ -1390,8 +1422,42 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         info.phase = b->phase;
         info.plan_kind = b->have_plan ? b->plan.kind : PLAN_NONE;
 
-        if ((role == ROLE_ATTACK || role == ROLE_CONTEST || role == ROLE_CLEAR
-             || (b->plan.kind == PLAN_WALL_TRAP && b->phase == PHASE_STRIKE && b->trap_stage == 1))
+        // ---- defence FSM (defence.c): when it is active it owns the motion this frame ----
+        static int defence_on = -1;
+        if (defence_on < 0) {
+            const char *env = getenv("ROBO_DEFENCE");
+            defence_on = env ? (env[0] != '0') : DEF_ENABLE;
+        }
+        int defence_owns = 0;
+        if (defence_on) {
+            // The ball estimate (ballmem) stands in for the ball position; the velocity is the filtered one
+            World defence_world = *w;
+            defence_world.ball.pos = ball;
+            defence_world.ball.valid = w->ball.valid;
+            defence_owns = defence_step(&b->defence, &defence_world, &f, b->opp_speed, &motion, &info.target);
+        }
+        if (defence_owns && !b->defence_was_active) {
+            // Taking over from the attack logic: forget the plan so it restarts cleanly afterwards
+            b->have_plan = 0;
+            b->phase = PHASE_TRANSIT;
+            b->fallback_phase = 0;
+        }
+        b->defence_was_active = defence_owns;
+        info.defence = b->defence.state;
+        info.ball_est = ball;
+        info.ball_vel_filt = w->ball.vel;
+        info.opp_vel_filt = w->opp.vel;
+        info.self_pred = self;
+        info.psi_pred = psi;
+        info.own_at_low_x = f.own_at_low_x;
+        info.opp_speed = b->opp_speed;
+        info.defence_steer = b->defence.steer_point;
+        info.defence_pushing = b->defence.pushing;
+
+        if (defence_owns) {
+            // motion already set by the FSM
+        } else if ((role == ROLE_ATTACK || role == ROLE_CONTEST || role == ROLE_CLEAR
+             || (b->plan.kind == PLAN_WALL_TRAP && b->phase == PHASE_STRIKE && b->trap_stage >= 1))
             && b->have_plan && b->plan.kind != PLAN_NONE) {
             Plan *plan = &b->plan;
             int arrived;
@@ -1399,6 +1465,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
 
             // ======== TRANSIT: get to the strike pose ========
             case PHASE_TRANSIT: {
+                info.approach = 4;   // overwritten below when TIME_PATH / MPC / field / curve takes the frame
                 {
                     // TIME-OPTIMAL APPROACH, NO PIVOTS (tpath.c): plan arcs from the current pose to the "ready to shoot" pose and hand straight over to STRIKE there. env ROBO_TPATH=1.
                     static int tpath_on = -1;
@@ -1449,6 +1516,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                                 b->tp_gear_t = now;
                             }
                             tpath_driving = 1;
+                            info.approach = 5;
                             info.target = tp_out.n > 3 ? tp_out.pts[3] : ready;
                             if (getenv("TPATH_DEBUG")) fprintf(stderr, "tpath: eta %.2f s, %d nodes, cmd v=%.0f w=%.1f\n", tp_out.time_s, tp_out.expanded, motion.v, motion.w);
                             break;
@@ -1481,6 +1549,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                         Motion mpc_motion = mpc_step(&b->mpc, &mpc_in, now, &mpc_out);
                         if (mpc_out.ok) {
                             info.target = mpc_out.guide;
+                            info.approach = 1;
                             motion = mpc_motion;
                             if (mpc_out.ready) {
                                 b->phase = PHASE_STRIKE;
@@ -1526,7 +1595,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                         }
                     }
                 }
-                if (field_used) break;
+                if (field_used) { info.approach = 2; break; }
 
                 // Curved approach path
                 if (b->curve_ok && b->n_path >= 2) {
@@ -1535,6 +1604,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                     Vec2 carrot = path_carrot(b, self, look_ahead, &rem);
                     info.target = carrot;
                     b->path_rem = rem;
+                    info.approach = 3;
                     if (rem - b->path_ext < env_double("ROBO_CURVE_ARRIVE", CTRL_CURVE_ARRIVE_CM)) {
                         // At the strike pose: strike straight away if already aligned and on the shot line, else the old stop-and-pivot
                         Vec2 shot_dir = plan->push_dir;
@@ -1648,11 +1718,12 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                             b->trap_t = now;
                             b->trap_turn_t = now;
                             b->trap_last_psi = psi;
-                            b->trap_target = trap_heading(&f, w, self, psi, ball, plan->push_dir, &b->trap_sign, &b->trap_mid, &b->trap_flick);
+                            b->trap_target = trap_heading(&f, w, self, psi, ball, plan->push_dir, plan->trap_corner, plan->trap_nudge, &b->trap_sign, &b->trap_mid, &b->trap_flick);
                         } else {
                             Vec2 u = plan->push_dir;
-                            double along = (self.x - ball.x) * u.x + (self.y - ball.y) * u.y;
-                            Vec2 look_ahead = {ball.x + u.x * (along + 30.0), ball.y + u.y * (along + 30.0)};
+                            Vec2 line_point = {ball.x + plan->line_off.x, ball.y + plan->line_off.y};
+                            double along = (self.x - line_point.x) * u.x + (self.y - line_point.y) * u.y;
+                            Vec2 look_ahead = {line_point.x + u.x * (along + 30.0), line_point.y + u.y * (along + 30.0)};
                             int gear = 1;
                             motion = steer_to_point(self, psi, look_ahead, &gear, 1, WALL_TRAP_V_CMPS, 1.0, &arrived);
                             info.target = look_ahead;
@@ -1663,6 +1734,25 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                             }
                             break;
                         }
+                    }
+                    if (b->trap_stage == 2) {
+                        // Full power into their goal
+                        Vec2 goal = field_goal_mouth_centre(&f, 0);
+                        double goal_dist = dist(self, goal);
+                        if (goal_dist < b->trap_progress_dist - WALL_TRAP_STALL_CM) {
+                            b->trap_progress_dist = goal_dist;
+                            b->trap_progress_t = now;
+                        }
+                        if (!ball_with_us(&b->ball_mem, w, self_meas, psi_meas) || now - b->trap_progress_t > WALL_TRAP_NOPROG_S
+                            || now - b->trap_t > WALL_TRAP_DRIVE_MAX_S) {
+                            b->phase = PHASE_FOLLOW;
+                            b->phase_t = now;
+                            motion = (Motion){0, 0};
+                            break;
+                        }
+                        motion = steer_curve(self, psi, goal, WALL_TRAP_V_CMPS, CTRL_CURVE_PIVOT_RAD);
+                        info.target = goal;
+                        break;
                     }
                     if (b->trap_flick) {
                         Vec2 goal = field_goal_mouth_centre(&f, 0);
@@ -1675,7 +1765,12 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                     int aimed = wrap(b->trap_target - psi) * b->trap_sign <= WALL_TRAP_AIM_TOL_RAD;
                     if (aimed || now - b->trap_turn_t > WALL_TRAP_JAM_S || now - b->trap_t > WALL_TRAP_PIVOT_MAX_S) {
                         motion = (Motion){0, 0};
-                        if (aimed && !b->trap_flick && b->trap_mid && cos(psi) * (field_inner_x(&f, 0) - self.x) > 0) {
+                        if (aimed && plan->trap_nudge && ball_with_us(&b->ball_mem, w, self_meas, psi_meas)) {
+                            b->trap_stage = 2;
+                            b->trap_t = now;
+                            b->trap_progress_t = now;
+                            b->trap_progress_dist = dist(self, field_goal_mouth_centre(&f, 0));
+                        } else if (aimed && !b->trap_flick && b->trap_mid && cos(psi) * (field_inner_x(&f, 0) - self.x) > 0) {
                             // Pointing along the wall toward their goal: carry on as a wall push with the ball on the comb
                             plan->kind = PLAN_WALL_PUSH;
                             plan->push_dir = (Vec2){cos(psi), sin(psi)};
@@ -2018,7 +2113,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
             const char *env = getenv("ROBO_FULL");
             full_on = env ? (env[0] != '0') : CTRL_FULL;
         }
-        if (full_on && fabs(motion.v) > 2.0 && !info.recovering) {
+        if (full_on && fabs(motion.v) > 2.0 && !info.recovering && !b->defence_was_active) {
             double m;
             if (motion.v < 0) m = throttle_env("ROBO_M_REV", THROTTLE_REV);
             else if (b->phase == PHASE_STRIKE) {
@@ -2046,7 +2141,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
             const char *env = getenv("ROBO_BALLCLEAR");
             ball_clear_on = !(env && env[0] == '0');
         }
-        int pushing = (b->phase == PHASE_STRIKE) || (info.fallback && b->fallback_phase == 1);
+        int pushing = (b->phase == PHASE_STRIKE) || (info.fallback && b->fallback_phase == 1) || b->defence.pushing;
         if (ball_clear_on && !pushing && !tpath_driving && !info.recovering
             && (fabs(motion.v) > 1.0 || fabs(motion.w) > 0.05)                                                   // moving
             && (w->ball.valid || b->ball_mem.state == BALL_VISIBLE || (confident && b->ball_mem.age < 2.0))   // ball position known
@@ -2057,6 +2152,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
             } else {
                 motion = ball_clear(self, psi, ball, w->ball.valid ? w->ball.vel : (Vec2){0, 0}, motion);
                 int changed = (motion.v != wanted.v || motion.w != wanted.w);
+                info.ball_clear_active = changed;
                 if (!changed || b->clear_t0 <= 0 || dist(self, b->clear_ref) > 4.0) {
                     b->clear_t0 = changed ? now : 0;
                     b->clear_ref = self;
@@ -2065,6 +2161,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                     b->clear_off_until = now + 0.8;
                     b->clear_t0 = 0;
                     motion = wanted;
+                    changed = 0;
                 }
             }
             if (getenv("BALLCLEAR_DBG") && (motion.v != wanted.v || motion.w != wanted.w)) {
@@ -2076,11 +2173,13 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
     }
 
     // ---- body-overlap reflex: if we are touching the opponent's body, back away from it (never sustain a head-to-side shove) ----
-    if (w->opp.valid && !info.recovering && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PHASE_STRIKE)) {
+    if (w->opp.valid && !info.recovering && !b->defence.pushing
+        && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PHASE_STRIKE)) {
         double opp_dist = dist(self, w->opp.pos);
         if (opp_dist < OPP_RADIUS_CM + BOT_RADIUS_CM - 4.0) {
             double opp_ahead = (w->opp.pos.x - self.x) * w->self.heading.x + (w->opp.pos.y - self.y) * w->self.heading.y;
             motion = (Motion){opp_ahead > 0 ? -22.0 : 22.0, 0};
+            info.overlap_active = 1;
             b->last_override_t = now;
         }
     }
@@ -2094,16 +2193,16 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         // point ends <1.5 cm closer) is not an approach: the old strict test froze the robot 25 s in the lab
         // (log 20261205_190606)
         if (fabs(motion.v) > 1.0 && wall_ahead < wall_now - (wall_now > limit - 4.0 ? 1.5 : 0.0)
-            && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PHASE_STRIKE && b->trap_stage == 0)) {
+            && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PHASE_STRIKE && b->trap_stage != 1)) {
             // Moving closer to a wall: cap the speed by the room left (stopping needs ~0.3 s of travel) but
             // never freeze while there is room: the robot may creep at >= 12 cm/s until its axle is within
             // `limit` of the wall. (The old rule zeroed the speed whenever the 0.35 s look-ahead point entered
             // the band, which froze the robot 16 cm from a ball resting near the goal line.)
             double v_cap = (wall_now - limit) / 0.30;
             if (v_cap < 12.0) v_cap = 12.0;
-            if (fabs(motion.v) > v_cap) motion.v = motion.v > 0 ? v_cap : -v_cap;
+            if (fabs(motion.v) > v_cap) { motion.v = motion.v > 0 ? v_cap : -v_cap; info.wall_limited = 1; }
             // Inside the keep-out band: stop (pivoting and backing off stay allowed)
-            if (wall_now <= limit + 0.5) motion.v = 0;
+            if (wall_now <= limit + 0.5) { motion.v = 0; info.wall_limited = 2; }
         }
     }
 
@@ -2127,5 +2226,52 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
     }
 
     info.phase = b->phase;
+    info.swing_stage = b->swing_stage;
+    info.trap_stage = b->trap_stage;
+    info.fallback_phase = b->fallback_phase;
+    info.fallback_tries = b->fallback_tries;
+    info.plan_t_us = b->have_plan ? b->plan.t_us : -1.0;
+    info.ball_sigma = b->ball_mem.sigma;
+    info.ball_age = b->ball_mem.age;
+    info.v_gain = b->v_gain;
+    info.w_gain = b->w_gain;
     if (dbg) *dbg = info;
+}
+
+
+// ============================================================================
+// Diagnostics
+// ============================================================================
+
+void brain_describe(const BrainDbg *d, char *buf, int n) {
+    static const char *role_names[] = {"SEARCH", "ATTACK", "CONTEST", "BLOCK", "CLEAR"};
+    static const char *phase_names[] = {"TRANSIT", "ALIGN", "STRIKE", "FOLLOW"};
+    static const char *plan_names[] = {"NONE", "DIRECT", "BANK", "REVERSE_DIRECT", "WALL_PUSH", "WALL_TRAP"};
+    static const char *ball_names[] = {"VISIBLE", "FREE(lost)", "UNDER_US", "OPP_HAS"};
+    static const char *approach_names[] = {"-", "MPC", "VECTOR_FIELD", "CURVE", "WAYPOINTS", "TIME_PATH"};
+    static const char *fallback_names[] = {"GOTO", "PUSH", "BACK"};
+    static const char *recover_names[] = {"-", "OUT_OF_AREA", "STALL_BACKOFF", "SELF_LOST"};
+    static const char *swing_names[] = {"-", "KICK", "PAUSE", "RETURN"};
+
+    const char *role = (int)d->role >= 0 && (int)d->role < 5 ? role_names[(int)d->role] : "?";
+    const char *phase = (int)d->phase >= 0 && (int)d->phase < 4 ? phase_names[(int)d->phase] : "?";
+    const char *plan = (int)d->plan_kind >= 0 && (int)d->plan_kind < 6 ? plan_names[(int)d->plan_kind] : "?";
+    const char *ball = (int)d->ball_state >= 0 && (int)d->ball_state < 4 ? ball_names[(int)d->ball_state] : "?";
+    const char *recover = d->recover_kind >= 0 && d->recover_kind < 4 ? recover_names[d->recover_kind] : "?";
+    const char *swing = d->swing_stage >= 0 && d->swing_stage < 4 ? swing_names[d->swing_stage] : "?";
+
+    char role_detail[96];
+    if (d->fallback) {
+        const char *fb = d->fallback_phase >= 0 && d->fallback_phase < 3 ? fallback_names[d->fallback_phase] : "?";
+        snprintf(role_detail, sizeof role_detail, "NO_PLAN_FALLBACK[%s,tries=%d]", fb, d->fallback_tries);
+    } else if (d->plan_kind != PLAN_NONE && (d->role == ROLE_ATTACK || d->role == ROLE_CONTEST || d->role == ROLE_CLEAR)) {
+        snprintf(role_detail, sizeof role_detail, "%s/%s", phase, d->phase == PHASE_TRANSIT ? approach_names[d->approach] : "-");
+    } else {
+        snprintf(role_detail, sizeof role_detail, "-");
+    }
+
+    snprintf(buf, n,
+             "defence=%s role=%s zone=%d ball=%s plan=%s attack=%s trap_stage=%d recover=%s swing=%s filters[ballclear=%d overlap=%d wall=%d]",
+             defence_state_name(d->defence), role, d->zone, ball, plan, role_detail, d->trap_stage, recover, swing,
+             d->ball_clear_active, d->overlap_active, d->wall_limited);
 }

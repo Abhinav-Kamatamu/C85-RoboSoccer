@@ -114,7 +114,8 @@ am_roboSoccer_OBJECTS = roboSoccer.$(OBJEXT) \
 	logic/modes.$(OBJEXT) logic/ident.$(OBJEXT) \
 	logic/field.$(OBJEXT) logic/plan.$(OBJEXT) \
 	logic/ballmem.$(OBJEXT) logic/role.$(OBJEXT) \
-	logic/mpc.$(OBJEXT) logic/tpath.$(OBJEXT) logic/soccer.$(OBJEXT)
+	logic/mpc.$(OBJEXT) logic/tpath.$(OBJEXT) logic/defence.$(OBJEXT) \
+	logic/soccer.$(OBJEXT)
 roboSoccer_OBJECTS = $(am_roboSoccer_OBJECTS)
 roboSoccer_LDADD = $(LDADD)
 AM_V_P = $(am__v_P_@AM_V@)
@@ -141,12 +142,14 @@ am__depfiles_remade = ./$(DEPDIR)/roboAI.Po ./$(DEPDIR)/roboSoccer.Po \
 	imagecapture/$(DEPDIR)/svdDynamic.Po \
 	imagecapture/$(DEPDIR)/utils.Po \
 	imagecapture/$(DEPDIR)/v4l2uvc.Po logic/$(DEPDIR)/ballmem.Po \
-	logic/$(DEPDIR)/drive.Po logic/$(DEPDIR)/field.Po \
-	logic/$(DEPDIR)/fsm.Po logic/$(DEPDIR)/gyro.Po \
-	logic/$(DEPDIR)/ident.Po logic/$(DEPDIR)/modes.Po \
-	logic/$(DEPDIR)/mpc.Po logic/$(DEPDIR)/tpath.Po logic/$(DEPDIR)/perception.Po \
-	logic/$(DEPDIR)/plan.Po logic/$(DEPDIR)/role.Po \
-	logic/$(DEPDIR)/soccer.Po logic/$(DEPDIR)/vec2.Po
+	logic/$(DEPDIR)/defence.Po logic/$(DEPDIR)/drive.Po \
+	logic/$(DEPDIR)/field.Po logic/$(DEPDIR)/fsm.Po \
+	logic/$(DEPDIR)/gyro.Po logic/$(DEPDIR)/ident.Po \
+	logic/$(DEPDIR)/modes.Po logic/$(DEPDIR)/mpc.Po \
+	logic/$(DEPDIR)/tpath.Po \
+	logic/$(DEPDIR)/perception.Po logic/$(DEPDIR)/plan.Po \
+	logic/$(DEPDIR)/role.Po logic/$(DEPDIR)/soccer.Po \
+	logic/$(DEPDIR)/vec2.Po
 am__mv = mv -f
 COMPILE = $(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) \
 	$(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS)
@@ -288,7 +291,7 @@ top_builddir = @top_builddir@
 top_srcdir = @top_srcdir@
 roboSoccer_SOURCES = roboSoccer.c imagecapture/imageCapture.c imagecapture/avilib.c imagecapture/color.c imagecapture/gui.c imagecapture/imageProc.c imagecapture/svdDynamic.c imagecapture/utils.c imagecapture/v4l2uvc.c \
 			API/btcomm.c API/ev3_motor_ext.c roboAI.c \
-			logic/vec2.c logic/drive.c logic/fsm.c logic/perception.c logic/gyro.c logic/modes.c logic/ident.c logic/field.c logic/plan.c logic/ballmem.c logic/role.c logic/mpc.c logic/tpath.c logic/soccer.c
+			logic/vec2.c logic/drive.c logic/fsm.c logic/perception.c logic/gyro.c logic/modes.c logic/ident.c logic/field.c logic/plan.c logic/ballmem.c logic/role.c logic/mpc.c logic/tpath.c logic/defence.c logic/soccer.c
 
 AM_CPPFLAGS = -fpermissive
 # OpenMP: the vision code (fieldUnwarp2, bgSubtract3, display copy, imageProc)
@@ -435,6 +438,8 @@ logic/role.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
 logic/mpc.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
+logic/defence.$(OBJEXT): logic/$(am__dirstamp) \
+	logic/$(DEPDIR)/$(am__dirstamp)
 logic/soccer.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
 
@@ -464,6 +469,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@imagecapture/$(DEPDIR)/utils.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@imagecapture/$(DEPDIR)/v4l2uvc.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/ballmem.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/defence.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/drive.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/field.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/fsm.Po@am__quote@ # am--include-marker
@@ -645,6 +651,7 @@ distclean: distclean-am
 	-rm -f imagecapture/$(DEPDIR)/utils.Po
 	-rm -f imagecapture/$(DEPDIR)/v4l2uvc.Po
 	-rm -f logic/$(DEPDIR)/ballmem.Po
+	-rm -f logic/$(DEPDIR)/defence.Po
 	-rm -f logic/$(DEPDIR)/drive.Po
 	-rm -f logic/$(DEPDIR)/field.Po
 	-rm -f logic/$(DEPDIR)/fsm.Po
@@ -716,6 +723,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f imagecapture/$(DEPDIR)/utils.Po
 	-rm -f imagecapture/$(DEPDIR)/v4l2uvc.Po
 	-rm -f logic/$(DEPDIR)/ballmem.Po
+	-rm -f logic/$(DEPDIR)/defence.Po
 	-rm -f logic/$(DEPDIR)/drive.Po
 	-rm -f logic/$(DEPDIR)/field.Po
 	-rm -f logic/$(DEPDIR)/fsm.Po

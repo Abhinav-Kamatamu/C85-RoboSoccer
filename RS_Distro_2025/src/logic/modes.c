@@ -323,12 +323,43 @@ void mode_soccer_step(struct RoboAI *ai, struct blob *blobs) {
     BrainDbg debug;
     brain_step(&brain, &world, &motion, &debug);
 
+    // Terminal: one line, only when some state changes (the full per-frame detail goes to world.log)
+    char state_text[420];
+    brain_describe(&debug, state_text, sizeof state_text);
+    {
+        static char last_state_text[420] = "";
+        if (strcmp(state_text, last_state_text) != 0) {
+            fprintf(stderr, "[brain] t=%.2f %s\n", now, state_text);
+            strncpy(last_state_text, state_text, sizeof last_state_text - 1);
+        }
+    }
+
     // Swinger shot sequence (soccer.c): kick power, stop, return power, stop
     if (brain.swing_new) {
         brain.swing_new = 0;
         drive_set_aux_motor(SWINGER_PORT, brain.swing_out);
     }
 
+    {
+        WorldLogBrain lb;
+        lb.defence = debug.defence;
+        lb.defence_name = defence_state_name(debug.defence);
+        lb.role = (int)debug.role;
+        lb.phase = (int)debug.phase;
+        lb.zone = debug.zone;
+        lb.own_at_low_x = debug.own_at_low_x;
+        lb.pushing = debug.defence_pushing;
+        lb.ball_est = debug.ball_est;
+        lb.ball_vel_filt = debug.ball_vel_filt;
+        lb.opp_vel_filt = debug.opp_vel_filt;
+        lb.self_pred = debug.self_pred;
+        lb.defence_steer = debug.defence_steer;
+        lb.target = debug.target;
+        lb.psi_pred = debug.psi_pred;
+        lb.opp_speed = debug.opp_speed;
+        snprintf(lb.diag, sizeof lb.diag, "%s", state_text);
+        world_log_set_brain(&lb);
+    }
     Vec2 zero = {0, 0};
     WORLD_LOG_FRAME(ai, botCol, AIMode, ai->st.state, &world, motion, zero, zero, zero, debug.target, 0, 0);
     perception_set_last_cmd_v(motion.v);

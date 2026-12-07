@@ -60,6 +60,16 @@ void world_log_frame(struct RoboAI *ai, int own_col, int ai_mode, int state,
                       const World *w, Motion motion, Vec2 staging, Vec2 aim,
                       Vec2 push_dir, Vec2 steer_to, int committed, int dubins);
 
+// Brain state to append to the next world_log_frame() line (set it right before calling that).
+typedef struct {
+    int defence, role, phase, zone, own_at_low_x, pushing;
+    const char *defence_name;
+    Vec2 ball_est, ball_vel_filt, opp_vel_filt, self_pred, defence_steer, target;
+    double psi_pred, opp_speed;
+    char diag[420];                // full description of every state (brain_describe)
+} WorldLogBrain;
+void world_log_set_brain(const WorldLogBrain *b);
+
 // Use this in the adapters instead of calling world_log_frame() directly, so
 // the whole log can be switched off with ENABLE_FRAME_LOG (config.h).
 #if ENABLE_FRAME_LOG
