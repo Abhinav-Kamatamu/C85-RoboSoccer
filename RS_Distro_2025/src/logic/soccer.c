@@ -322,7 +322,11 @@ static void pivot_pose(Vec2 p, double th, double s, double ang, Vec2 *po, double
     *po = (Vec2){c.x + rx * cos(a) - ry * sin(a), c.y + rx * sin(a) + ry * cos(a)}; *tho = th + a;
 }
 static double turn_left(double target, double psi, double s) { double r = fmod(s * (target - psi), 2.0 * M_PI); return r < 0 ? r + 2.0 * M_PI : r; }
-static double trap_heading(const Field *f, const World *w, Vec2 self, double psi, Vec2 ball, Vec2 u, double *sign, int *mid, int *flick) {
+static double trap_heading(const Field *f, const World *w, Vec2 self, double psi, Vec2 ball, Vec2 u, int corner, double *sign, int *mid, int *flick) {
+    if (corner) {
+        double side = fabs(u.x) > 0.5 ? (ball.y >= f->mid_y ? M_PI / 2 : -M_PI / 2) : (ball.x >= 0.5 * (f->min.x + f->max.x) ? 0.0 : M_PI);
+        *mid = 0; *flick = 0; *sign = wrap(side - psi) >= 0 ? 1.0 : -1.0; return side;
+    }
     if (fabs(u.x) > 0.5) {
         Vec2 G = field_goal_mouth_centre(f, 0); double out = ball.y >= f->mid_y ? M_PI / 2 : -M_PI / 2, s = wrap(out - psi) >= 0 ? 1.0 : -1.0;
         double ga = atan2(G.y - self.y, G.x - self.x), fa = ga + M_PI / 4, fb = ga - M_PI / 4, ta = turn_left(fa, psi, s), tb = turn_left(fb, psi, s);
@@ -571,9 +575,9 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                     if (dw < b->trap_prog_d - WALL_TRAP_STALL_CM) { b->trap_prog_d = dw; b->trap_prog_t = now; }
                     if (now - b->trap_prog_t > WALL_TRAP_NOPROG_S) {
                         b->trap_stage = 1; b->trap_t = now; b->trap_turn_t = now; b->trap_last_psi = psi;
-                        b->trap_target = trap_heading(&f, w, self, psi, ball, p->push_dir, &b->trap_sign, &b->trap_mid, &b->trap_flick);
+                        b->trap_target = trap_heading(&f, w, self, psi, ball, p->push_dir, p->trap_corner, &b->trap_sign, &b->trap_mid, &b->trap_flick);
                     } else {
-                        Vec2 u = p->push_dir; double t = (self.x - ball.x) * u.x + (self.y - ball.y) * u.y; Vec2 la = {ball.x + u.x * (t + 30.0), ball.y + u.y * (t + 30.0)};
+                        Vec2 u = p->push_dir, bc = {ball.x + p->line_off.x, ball.y + p->line_off.y}; double t = (self.x - bc.x) * u.x + (self.y - bc.y) * u.y; Vec2 la = {bc.x + u.x * (t + 30.0), bc.y + u.y * (t + 30.0)};
                         int g = 1; m = steer_to_point(self, psi, la, &g, 1, WALL_TRAP_V_CMPS, 1.0, &arr); d.target = la;
                         if (now - b->phase_t > CTRL_STRIKE_TIMEOUT_S) { b->phase = PH_FOLLOW; b->phase_t = now; m = (Motion){0, 0}; }
                         break;

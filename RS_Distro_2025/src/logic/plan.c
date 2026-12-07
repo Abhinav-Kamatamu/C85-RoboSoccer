@@ -147,7 +147,7 @@ static void consider(const PlanIn *in, PlanKind kind, int reverse, Vec2 u, Vec2 
         if (!nwp) continue;
         // the strike pose and the contact pose must be reachable inside the robot box (the safety filter in soccer.c holds the axle PLAN_STRIKE_WALL_MARGIN_CM off the walls during a strike):
         // a ball this close to a wall cannot be struck toward the wall from behind. Without this check the robot parked still at the wall band for the whole match (found in the closed-loop sim).
-        if (kind != PLAN_WALL_PUSH) {
+        if (kind != PLAN_WALL_PUSH && kind != PLAN_WALL_TRAP) {
             double dcon = reverse ? BOT_REAR_CM + BOT_PLATE_OVERHANG_CM + BALL_RADIUS_CM : 16.0;   // axle -> ball centre at contact; the robot is BEHIND the ball (opposite the push direction) for forward AND reverse strikes
             Vec2 Cc = {in->ball_pos.x - u.x * dcon, in->ball_pos.y - u.y * dcon};
             if (!field_robot_ok(&in->f, S, PLAN_STRIKE_WALL_MARGIN_CM + 0.5) || !field_robot_ok(&in->f, Cc, PLAN_STRIKE_WALL_MARGIN_CM + 0.5)) continue;
@@ -283,6 +283,20 @@ int plan_shot(const PlanIn *in, Plan *out) {
             Vec2 R = {in->ball_pos.x + n.x * 20.0, in->ball_pos.y}; Seg sg = {in->ball_pos, R};
             ncand++; consider(in, PLAN_WALL_TRAP, 0, u, R, R, &sg, 1, 0.0, obs, nobs, out, &nfeas, NULL);
             if (out->kind == PLAN_WALL_TRAP) { out->n_cand = ncand; out->n_feasible = nfeas; return 1; }
+        }
+        // Corner case
+        if (!force_bank && fmin(dw, de) < WALL_TRAP_BAND_CM && (qy < WALL_TRAP_EW_CORNER_FRAC || qy > 1.0 - WALL_TRAP_EW_CORNER_FRAC)) {
+            int low = dw < de; double hb = 0.5 * BOT_FULL_WIDTH_CM + WALL_TRAP_CORNER_PAD_CM; Vec2 n, off, S;
+            if (low == f->own_at_low_x) {
+                double yc = fmin(fmax(in->ball_pos.y, f->min.y + hb), f->max.y - hb);
+                n = (Vec2){low ? 1.0 : -1.0, 0}; off = (Vec2){0, yc - in->ball_pos.y}; S = (Vec2){in->ball_pos.x + n.x * PLAN_STANDOFF_MIN_CM, yc};
+            } else {
+                double xc = fmin(fmax(in->ball_pos.x, f->min.x + f->depth + hb), f->max.x - f->depth - hb);
+                n = (Vec2){0, qy < 0.5 ? 1.0 : -1.0}; off = (Vec2){xc - in->ball_pos.x, 0}; S = (Vec2){xc, in->ball_pos.y + n.y * PLAN_STANDOFF_MIN_CM};
+            }
+            Vec2 u = {-n.x, -n.y}, R = {in->ball_pos.x + n.x * 20.0, in->ball_pos.y + n.y * 20.0}; Seg sg = {in->ball_pos, R};
+            ncand++; consider(in, PLAN_WALL_TRAP, 0, u, R, R, &sg, 1, 0.0, obs, nobs, out, &nfeas, &S);
+            if (out->kind == PLAN_WALL_TRAP) { out->line_off = off; out->trap_corner = 1; out->n_cand = ncand; out->n_feasible = nfeas; return 1; }
         }
     }
     // ---- direct shots, forward and reverse strikes ----
