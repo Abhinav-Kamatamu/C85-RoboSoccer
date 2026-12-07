@@ -163,6 +163,15 @@ static int choose_entry(int keep) {
             g_reason = "both in Z3, opponent nearer the goal";
             return DEF_IDLE;
         }
+        // Ramming is OFF by default: it charges without checking which way they face, and hitting their side is penalised (env ROBO_DEF_RAM=1 enables it). Without it, get back between them and our goal.
+        if (!(getenv("ROBO_DEF_RAM") && getenv("ROBO_DEF_RAM")[0] != '0') && !DEF_RAM_ENABLE) {
+            if (C.now < C.d->block_cooldown_until) {
+                g_reason = "block cooldown";
+                return DEF_IDLE;
+            }
+            g_reason = "opponent in our third: get goal-side";
+            return DEF_INTERCEPT;
+        }
         if (C.now < C.d->ram_cooldown_until) {
             g_reason = "ram cooldown";
             return DEF_IDLE;
@@ -272,6 +281,19 @@ static Vec2 shot_guard_point(void) {
     return p;
 }
 
+// Drive to a point WITHOUT ever stopping to turn: curve, and reverse when the target is behind (user rule: no turning on the spot)
+static Motion flow_to(Vec2 target, int lock_gear, double v_max, double stop_r, int *arrived) {
+    double d = dist2(C.self, target);
+    if (arrived) *arrived = d < stop_r;
+    if (d < stop_r) return (Motion){0, 0};
+    double bearing = atan2(target.y - C.self.y, target.x - C.self.x), err_fwd = wrap_angle(bearing - C.psi), err_rev = wrap_angle(bearing + M_PI - C.psi);
+    if (lock_gear) C.d->gear = lock_gear;
+    else if (fabs(err_rev) < fabs(err_fwd) - 0.35) C.d->gear = -1;
+    else if (fabs(err_fwd) < fabs(err_rev) - 0.35) C.d->gear = 1;
+    double err = C.d->gear > 0 ? err_fwd : err_rev, slow = clampd(d / 20.0, 0.4, 1.0);
+    return (Motion){C.d->gear * v_max * slow * clampd(cos(err), 0.35, 1.0), clampd(4.0 * err, -3.5, 3.5)};
+}
+
 // Drive toward `target` around the opponent (and the ball) via the visibility-graph path, so the full-speed run
 // never sweeps through the opponent's body (which the body-overlap reflex then fights).
 static Motion steer_around(Vec2 target, int avoid_ball, int lock_gear, double v_max, double stop_r, int *arrived) {
@@ -286,14 +308,15 @@ static Motion steer_around(Vec2 target, int avoid_ball, int lock_gear, double v_
     Vec2 next = n_wp > 0 ? wp[0] : target;
     int is_last = (n_wp <= 1);
     int reached = 0;
-    Motion m = steer_to_point(C.self, C.psi, next, &C.d->gear, lock_gear, v_max, is_last ? stop_r : 3.0, &reached);
+    Motion m = flow_to(next, lock_gear, v_max, is_last ? stop_r : 3.0, &reached);
     if (arrived) *arrived = reached && is_last;
     C.d->steer_point = next;
     return m;
 }
 
+// On the spot we stay still: no turning in place to face the ball (it made no difference in the sim)
 static Motion face_ball(void) {
-    return pivot(wrap_angle(atan2(C.ball.y - C.self.y, C.ball.x - C.self.x) - C.psi), DEF_FACE_TOL_RAD);
+    return (Motion){0, 0};
 }
 
 // ============================================================================
@@ -454,7 +477,7 @@ static SkillStatus run_shot_guard(World *w, Motion *out) {
     (void)w;
     Vec2 target = shot_guard_point();
     int arrived = 0;
-    *out = steer_to_point(C.self, C.psi, target, &C.d->gear, 0, DEF_V_MAX_CMPS, DEF_SHOT_ARRIVE_CM, &arrived);
+    *out = flow_to(target, 0, DEF_V_MAX_CMPS, DEF_SHOT_ARRIVE_CM, &arrived);
     if (arrived) *out = face_ball();
     return (C.now - C.d->shot_last_t > DEF_SHOT_HOLD_S) ? SKILL_DONE : SKILL_RUNNING;
 }

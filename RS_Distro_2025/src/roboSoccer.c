@@ -110,6 +110,15 @@ int main(int argc, char **argv)
   // Activate OpenMP so that we can have faster processing
   if (getenv("OMP_WAIT_POLICY") == NULL) {
     setenv("OMP_WAIT_POLICY", "PASSIVE", 1);
+    // ROBO_FAST=1: the whole fast setup of 2026-12-07 with one switch (anything set explicitly still wins). Attack = blitz.c, defence = guard.c, swinger on, the older routines (wall balls) configured
+    // as tested in the lab on 2026-12-06 ("balanced"). ROBOSOCCER_AUTO_AI starts the brain without a key press.
+    if (getenv("ROBO_FAST") && atoi(getenv("ROBO_FAST")) > 0) {
+      static const char *fast[][2] = {{"ROBO_BRAIN", "1"}, {"ROBOSOCCER_AUTO_AI", "1"}, {"ROBO_SWING", "1"}, {"ROBO_CURVE", "1"}, {"ROBO_BLITZ", "2"}, {"ROBO_GUARD", "1"},
+                                      {"ROBO_DEFENCE", "0"}, {"ROBO_TPATH", "1"}, {"ROBO_TPATH_GATE", "40"}, {"ROBO_TPATH_HEAD", "0.45"}, {"ROBO_CAPTURE", "1"},
+                                      {"ROBO_STRIKE_HOLD", "14"}, {"ROBO_SOFTPLAN", "1"}, {"SWING_DBG", "1"}};
+      for (unsigned i = 0; i < sizeof fast / sizeof fast[0]; i++) setenv(fast[i][0], fast[i][1], 0);
+      fprintf(stderr, "[fast] ROBO_FAST: blitz attack + guard defence\n");
+    }
     execvp(argv[0], argv);
     perror("roboSoccer: re-exec for OMP_WAIT_POLICY failed, continuing anyway");
   }

@@ -24,12 +24,13 @@
 #define SPEED_API_TO_DEGPS_GAIN   2.1
 
 // ---- drive gearing ----
-// plantmap.h was measured with the 40:24 drive train. Rebuilt 2026-12-07 to 40 -> 24 -> 12 (24 is an idler), so each wheel turns ~2x as fast for the same motor power. UNTIL the new calibration run this factor
-// scales the old map; dead-band and torque will differ. After fitting a new plantmap.h set it back to 1.0. env ROBO_GEAR overrides.
-#define DRIVE_GEAR_FACTOR         2.0
+// plantmap.h was measured with the 40:24 drive train (5:3). 2026-12-07 afternoon: 36 -> 12 (idler) -> 20 = 1.8:1, so 1.8 / 1.667 = 1.08. (10:3 was tried and slipped.) A motion.cal from a calibration run replaces this.
+// env ROBO_GEAR overrides.
+#define DRIVE_GEAR_FACTOR         1.08     // 
+#include "plantmap.h"   // pm_cal(): a calibration file may carry its own gear factor
 static inline double drive_gear(void) {
     const char *env = getenv("ROBO_GEAR");
-    double g = env ? atof(env) : DRIVE_GEAR_FACTOR;
+    double g = env ? atof(env) : (pm_cal()->gear > 0 ? pm_cal()->gear : DRIVE_GEAR_FACTOR);
     return (g > 0.4 && g < 4.0) ? g : DRIVE_GEAR_FACTOR;
 }
 
@@ -64,16 +65,16 @@ static inline double drive_gear(void) {
 // ---- planning geometry / assumptions (PLACEHOLDERS until measured; see .local/new/IDENT_HOWTO.md ruler list) ----
 #define PROTRUSION_DEPTH_CM       4.5    // goal protrusion depth beyond the end wall (user estimate, unmeasured)
 // ---- V5 body geometry (user ruler + photos 2026-12-04; all distances from the WHEEL AXLE midpoint, which is also the pivot point) ----
-#define BOT_FRONT_TIP_CM          14.0   // axle to the front (user, rebuilt robot 2026-12-07)
-#define BOT_REAR_CM               16.5   // axle to the back (user 2026-12-07); the licence plate overhangs a further 2.7 cm at height
+#define BOT_FRONT_TIP_CM          15.0     // axle to the tips of the teeth: front 12 cm + teeth 3 cm (user, 2026-12-07 afternoon build)
+#define BOT_REAR_CM               16.0     // axle to the back (user, 2026-12-07 afternoon build)
 #define BOT_PLATE_OVERHANG_CM     2.7    // licence plate sticks out behind the body (user): in reverse it, not the body, meets the ball first
 #define BOT_FULL_WIDTH_CM         21.6   // widest point (arm tips, user)
-#define BOT_TRACK_CM              14.0   // wheel centre to wheel centre (user; encoders+vision independently gave 14.0)
-#define BOT_COMB_FRONT_CM         7.4    // ball-pushing comb (swinger fingers, 5.7 cm wide, 1 cm off the floor) face ahead of the axle: DERIVED 2026-12-05 from the 10 cm funnel beams (2.5 cm high) running to the arm tips at 13.5 cm / +-10.8 cm
+#define BOT_TRACK_CM              14.5     // wheel centre to wheel centre (user, 2026-12-07 afternoon build)
+#define BOT_COMB_FRONT_CM         7.0      // ball-pushing face (swinger fingers) ahead of the axle: user measurement, 2026-12-07 afternoon build
 // Tracked blob (red jersey) vs axle, MEASURED from in-place spins (circle fit, 36 spins: blob circles the pivot at 8.4 cm, pivot 7.85 cm toward the nose, 0.2 cm sideways)
 // and straight drives (blob axis is 2.6 deg off the drive direction in BOTH forward and reverse = a mounting angle): see .local/new/scripts/geom_check.py
 // 2026-12-07 rebuild: the jersey moved 1 cm forward (its front edge is now 2 cm ahead of the wheel, was 1 cm), so 7.85 - 1.0. VERIFY with the calibration spins.
-#define BLOB_BEHIND_AXLE_CM       6.85
+#define BLOB_BEHIND_AXLE_CM       7.85     // jersey front edge now 1 cm ahead of the axle (was 2 cm -> 6.85). VERIFY with the calibration spins.
 #define HEADING_BIAS_RAD          0.0449 // true drive axis = blob axis + this (2.57 deg)
 #define BOT_RADIUS_CM             17.0   // swept circle about the axle: arm-tip corner sqrt(13.5^2 + 10.8^2) = 17.3, rear 15.5
 #define BALL_RADIUS_CM            3.5
@@ -109,7 +110,7 @@ static inline double drive_gear(void) {
 #define PLAN_STRIKE_WALL_MARGIN_CM 8.5   // axle may come this close to a wall while striking (safety filter band is wider elsewhere)
 #define PLAN_COMB_REACH_CM        12.0   // the comb meets the ball this far before the axle reaches the strike pose (so run-up = standoff - this)
 #define PLAN_ACCEL_TAU_S          0.15   // speed lag while accelerating from rest (measured 0.06-0.17 s)
-#define PLAN_CMD_DELAY_S          0.12   // command -> motion delay
+#define PLAN_CMD_DELAY_S          0.16   // command -> motion delay: fitted from wheel powers and camera poses in the 2026-12-05/06 logs (held-out prediction error halved with it; was 0.12)
 #define PLAN_SHORT_COST_PER_CM    0.08   // planner cost (s) per cm a shot is predicted to fall short of the goal line
 #define PLAN_MISS_COST_S          8.0    // planner cost of a shot that misses the mouth, in seconds (placeholder)
 #define PLAN_OPP_SPEED_CMPS       40.0   // worst-case opponent speed; set per opponent before the game (or estimated, see below)
@@ -215,6 +216,18 @@ static inline double drive_gear(void) {
 #ifndef CTRL_PRED_COAST_S
 #define CTRL_PRED_COAST_S         0.0    // D term: steer from the heading the robot would STOP at (predicted heading + turn rate x this); the spin coasts ~tau after a stop command (6 deg at 0.9 rad/s). env ROBO_COAST_S overrides
 #endif
+#define CTRL_SOFTPLAN             0      // continue the current routine when a re-plan is the same shot. env ROBO_SOFTPLAN
+#define SOFTPLAN_ANGLE_RAD        0.45   // 'same shot': push direction within this ...
+#define SOFTPLAN_DIST_CM          20.0   // ... and the strike pose within this
+#define CTRL_BLITZ                0      // one continuous attack controller (blitz.c). env ROBO_BLITZ=1 (2 = also replaces the BLOCK role)
+#define CTRL_KF                   1      // heading Kalman filter (motor commands + camera). env ROBO_KF=0
+#define KF_Q_BASE                 0.35   // model error, rad/s ...
+#define KF_Q_TURN                 1.0   // ... plus this fraction of the commanded turn rate (closed-loop sim: 0.25 trusted the motor model too much in hard turns)
+#define KF_R_RAD                  0.021  // camera heading noise (1.2 deg)
+#define CTRL_GUARD                0      // new defence (guard.c). env ROBO_GUARD=1 together with ROBO_DEFENCE=0
+#define CTRL_GOALGUARD            1      // brake before any corner crosses a goal mouth line (defence; blitz always does). env ROBO_GOALGUARD=0
+#define BRAKE_DECEL_CMPS2         220.0  // how hard the robot can slow (assumed until measured on the new gearing)
+#define GUARD_CARE_CM             55.0   // ball this close to our goal and we are on the wrong side: go goal-side before touching it. env GUARD_CARE_CM (0 = off)
 #define CTRL_PREDICT              1      // steer from the pose predicted one command-delay ahead (soccer.c); env ROBO_PREDICT=0/1 overrides
 
 // ---- receding-horizon approach controller (mpc.c): env ROBO_MPC=0/1 overrides CTRL_MPC ----
@@ -276,10 +289,11 @@ static inline double drive_gear(void) {
 #define SWING_LAUNCH_DIRECT_CMPS  80.0   // ball launch speed the planner assumes for a swinger kick with the ball touching the comb: real log 20261205_172007 (24 kicks, power 70): peak 74-127, median 94 (2-frame differences read ~15 high) -> 80
 #define SWING_LAUNCH_BANK_CMPS    90.0   // same at the bank power (90): median peak 109 -> 90
 #define SWING_BANK_POWER          90     // bank shots need the hardest kick (launch ~22+0.4*P = 58 cm/s); the arm gears slipped on a few swings at -100, so stay below it
+#define ALIGN_MAX_S               1.0    // the stop-and-turn line-up ends after this whatever the angle
 #define SWING_ALIGN_TOL_RAD       0.30   // pivot-complete tolerance when the swinger is on (17 deg): the strike phase keeps steering while it drives in, so ending the pivot sooner saves ~0.7 s per goal (sim: 7.9 -> 7.2 s, contact heading unchanged); the kick itself still needs 0.10 rad. env ROBO_ALIGN_TOL overrides
 #define SWING_POWER               70     // magnitude; the swinger kicks with NEGATIVE power
 #define SWING_CARRY_S             0.40   // keep driving this long after the kick command (BT latency ~0.2 s + arm travel): the ball must still be on the comb when the fingers arrive
-#define SWING_TRIGGER_F_CM        11.6   // swing when the ball centre is at most this far ahead of the (predicted) axle (comb face 7.4 + ball radius 3.5 = 10.9 when touching) ...
+#define SWING_TRIGGER_F_CM        11.2   // swing when the ball centre is at most this far ahead of the (predicted) axle (comb face 7.4 + ball radius 3.5 = 10.9 when touching) ...
 #define SWING_TRIGGER_MIN_F_CM    6.0
 // ---- time-optimal approach without pivots (tpath.c) ----
 #define CTRL_TPATH                0      // env ROBO_TPATH=1 replaces the waypoint/curve approach for direct and bank shots
@@ -320,8 +334,8 @@ static inline double drive_gear(void) {
 #define THROTTLE_REV              0.9
 #define THROTTLE_W_MAX            3.5    // rad/s: never scale the turn rate beyond this
 #define CAPTURE_ZONE_F_CM         32.0   // ball this close ahead: steer to centre on it
-#define CAPTURE_TIP_F_CM          14.0   // where the tips are, ahead of the axle
-#define CAPTURE_LAT_CM            1.6    // allowed offset at the tips; more -> back off and try again
+#define CAPTURE_TIP_F_CM          15.0     // where the tips are, ahead of the axle
+#define CAPTURE_LAT_CM            3.5      // allowed offset at the tips (opening 14.5 cm, ball 6.7 -> +-3.9 physical); more -> back off and try again
 #define CAPTURE_V_CMPS            30.0
 #define CAPTURE_CLEAR_CM          2.0    // ball farther than tips + this: turn in; nearer and off-centre: back off
 #define CAPTURE_SLOW_CM           3.0    // slow down as the offset still to remove reaches this, near the tips
@@ -339,7 +353,7 @@ static inline double drive_gear(void) {
 #define GOAL_SCORE_WIDTH_CM       20.0   // the part of the goal that COUNTS: the innermost slot at the back of the protrusion (user estimate 2026-12-06; the 40 cm mouth and its curved sides do not count). MEASURE. env ROBO_GOAL_SCORE_CM
 #define SWING_HEAD_RAD            0.07   // ... and the heading within this of the shot direction
 #define SWING_APPROACH_V          32.0   // final approach speed (cm/s)
-#define SWING_KICK_S              0.30
+#define SWING_KICK_S              0.22     // swinger now 40 -> 16 (2.5:1, was 36:20 = 1.8): 0.30 x 1.8/2.5, same arm travel
 #define SWING_RETURN_S            0.85\
 
 static inline double field_w_cm(void) {
@@ -355,12 +369,13 @@ static inline double field_h_cm(void) {
 // ---- defence FSM (defence.c) - PLACEHOLDERS, tune on the robot ----
 // Three equal thirds of the board, Z3 = ours (nearest our goal), Z1 = nearest theirs
 #define DEF_ENABLE                1      // env ROBO_DEFENCE=0/1 overrides
+#define DEF_RAM_ENABLE            0      // charge an opponent in our third (contact penalty risk). env ROBO_DEF_RAM=1
 #define DEF_ZONE_Z3_MAX           0.3333 // normalised distance from our goal (same scale as ZONE_S*_MAX)
 #define DEF_ZONE_Z2_MAX           0.6667
 // Defence starts when (ball-to-opponent) / (ball-to-us) drops below this; per ball zone [Z1, Z2, Z3]
-#define DEF_RATIO_Z1              0.50
-#define DEF_RATIO_Z2              0.65
-#define DEF_RATIO_Z3              0.85
+#define DEF_RATIO_Z1              0.35
+#define DEF_RATIO_Z2              0.45
+#define DEF_RATIO_Z3              0.60
 #define DEF_RATIO_HYST            1.25   // defence ends when the ratio rises above (start ratio * this)
 // Opponent counts as "aiming at our goal" when |opp heading - opp->goal| is below this; per OPPONENT zone [Z1, Z2, Z3] (deg)
 #define DEF_AIM_DEG_Z1            10.0
@@ -375,7 +390,7 @@ static inline double field_h_cm(void) {
 #define DEF_BLOCK_SLACK_S         0.20   // we must beat the opponent to the block point by this much
 #define DEF_GRAB_GAP_CM           12.0   // ball surface to opponent surface gap that counts as "grabbable"
 #define DEF_TAKE_DONE_CM          22.0   // ball this close to the axle = we have it
-#define DEF_SHOT_MIN_SPEED_CMPS   40.0   // filtered ball speed that counts as a shot
+#define DEF_SHOT_MIN_SPEED_CMPS   60.0   // filtered ball speed that counts as a shot
 #define DEF_SHOT_MAX_ETA_S        3.0
 #define DEF_SHOT_MOUTH_MARGIN_CM  8.0
 #define DEF_SHOT_CONFIRM_FRAMES   2      // consecutive frames before a shot is believed (noise guard)

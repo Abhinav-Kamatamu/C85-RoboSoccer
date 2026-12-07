@@ -16,6 +16,8 @@
 #include "mpc.h"
 #include "abfilter.h"
 #include "defence.h"
+#include "blitz.h"
+#include "guard.h"
 
 typedef enum { PHASE_TRANSIT = 0, PHASE_ALIGN, PHASE_STRIKE, PHASE_FOLLOW } Phase;
 
@@ -112,6 +114,9 @@ typedef struct {
     double fire_relax;      // how far the kick gates had been relaxed when the last kick was commanded (0 strict .. 1)
     double tp_handover, tp_handover_off;   // time of the last planner hand-over to STRIKE and the heading offset it believed it had
     double cap_phase_t; int cap_state;   // capture through the funnel tips: 0 centring, 1 inside, 2 backing off
+    Blitz blitz; int blitz_active;
+    Guard guard; int guard_active;
+    double kf_psi, kf_p, kf_t;   // heading Kalman filter (motor commands + camera)
     int tp_calls, tp_found; // how often it was asked, and how often it found a route (a planner that silently fails falls back to the old approach)
     double tp_gear_t;
 

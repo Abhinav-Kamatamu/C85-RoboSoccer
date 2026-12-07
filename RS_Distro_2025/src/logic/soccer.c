@@ -28,6 +28,8 @@ void brain_init(Brain *b) {
     role_init(&b->role);
     ballmem_init(&b->ball_mem);
     defence_init(&b->defence);
+    blitz_init(&b->blitz);
+    guard_init(&b->guard);
     b->gear = 1;
     b->opp_speed = PLAN_OPP_SPEED_CMPS;
     b->opp_vmax = OPP_SPEED_INIT_CMPS;
@@ -405,6 +407,19 @@ static void new_plan(Brain *b, const PlanIn *pin, Plan np, int ok, double now) {
     (void)had_plan;
     (void)old_age;
 
+    // CONTINUE instead of restart (env ROBO_SOFTPLAN=1): when the new plan is basically the SAME shot, update the target but keep the phase, the driving direction and the progress. Without this every
+    // re-plan (about every half second near a moving ball or on the timer) threw the robot back to the start of the routine.
+    static int soft_on = -1;
+    if (soft_on < 0) {
+        const char *env = getenv("ROBO_SOFTPLAN");
+        soft_on = env ? (env[0] != '0') : CTRL_SOFTPLAN;
+    }
+    int soft = soft_on && had_plan && ok && np.kind == b->plan.kind && np.reverse == b->plan.reverse && np.unstick == b->plan.unstick && np.kind != PLAN_WALL_TRAP
+            && fabs(wrap(atan2(np.push_dir.y, np.push_dir.x) - atan2(b->plan.push_dir.y, b->plan.push_dir.x))) < SOFTPLAN_ANGLE_RAD
+            && dist(np.strike_pos, b->plan.strike_pos) < SOFTPLAN_DIST_CM;
+    int kept_phase = b->phase, kept_gear = b->gear, kept_wp = b->wp_index, kept_align = b->align_ok, kept_contact = b->in_contact;
+    double kept_phase_t = b->phase_t;
+
     b->plan_category = 0;
     b->plan_opp = pin->opp_pos;
     b->plan_opp_valid = pin->opp_valid;
@@ -420,6 +435,14 @@ static void new_plan(Brain *b, const PlanIn *pin, Plan np, int ok, double now) {
     b->align_ok = 0;
     b->in_contact = 0;
     b->trap_stage = 0;
+    if (soft) {
+        b->phase = kept_phase;
+        b->phase_t = kept_phase_t;
+        b->gear = kept_gear;
+        b->wp_index = kept_wp < np.nwp ? kept_wp : (np.nwp > 0 ? np.nwp - 1 : 0);
+        b->align_ok = kept_align;
+        b->in_contact = kept_contact;
+    }
 
     // Smooth approach path: self -> planned waypoints -> GATE (a point on the shot line CURVE_GATE_CM
     // behind the strike pose) -> strike pose. Following it with a leading carrot rounds the corners and
@@ -1201,6 +1224,41 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         pose_correction = !(env && env[0] == '1');
     }
     if (pose_correction) psi += HEADING_BIAS_RAD;
+    // HEADING KALMAN FILTER: predict with the turn we commanded one delay ago, correct with the camera. On past logs: 1.16 deg RMS against 1.82 for the raw camera heading, and 4.6 against 7.6 deg when
+    // looking 0.2 s ahead (a filter on the camera alone cannot see a turn that has been commanded but not yet happened). env ROBO_KF=0 switches it off.
+    {
+        static int kf_on = -1;
+        if (kf_on < 0) {
+            const char *env = getenv("ROBO_KF");
+            kf_on = env ? (env[0] != '0') : CTRL_KF;
+        }
+        if (kf_on && vec2_len(w->self.heading) >= 1e-6) {
+            double dt = now - b->kf_t, w_cmd = 0;
+            if (b->kf_t <= 0 || dt <= 0 || dt > 0.2) {
+                b->kf_psi = psi;
+                b->kf_p = 0.01;
+            } else {
+                double best = -1e18, want = now - PLAN_CMD_DELAY_S;   // newest command already acting on the wheels
+                for (int i = 0; i < HIT_HIST; i++)
+                    if (b->cw_t[i] > 0 && b->cw_t[i] <= want && b->cw_t[i] > best) {
+                        best = b->cw_t[i];
+                        w_cmd = b->cw_w[i];
+                    }
+                double pred = b->kf_psi + w_cmd * dt;
+                double q = env_double("ROBO_KF_Q", KF_Q_BASE) * dt, qw = env_double("ROBO_KF_QT", KF_Q_TURN) * fabs(w_cmd) * dt;
+                double p = b->kf_p + q * q + qw * qw;
+                double innov = wrap(psi - pred), gain = p / (p + KF_R_RAD * KF_R_RAD);
+                if (fabs(innov) > 0.5) {   // far off: the camera or the model jumped, trust the camera
+                    gain = 1.0;
+                    p = 0.01;
+                }
+                b->kf_psi = wrap(pred + gain * innov);
+                b->kf_p = (1.0 - gain) * p;
+            }
+            b->kf_t = now;
+            psi = b->kf_psi;
+        }
+    }
     Vec2 self = w->self.pos;
     if (pose_correction) {
         self.x += BLOB_BEHIND_AXLE_CM * cos(psi);
@@ -1454,8 +1512,55 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         info.defence_steer = b->defence.steer_point;
         info.defence_pushing = b->defence.pushing;
 
-        if (defence_owns) {
-            // motion already set by the FSM
+        // BLITZ (env ROBO_BLITZ=1; 2 = also instead of the BLOCK role): one continuous full-speed controller for any ball it can get behind. Walls and unseen balls stay with the routines below.
+        static int blitz_mode = -1;
+        if (blitz_mode < 0) {
+            const char *env = getenv("ROBO_BLITZ");
+            blitz_mode = env ? atoi(env) : CTRL_BLITZ;
+        }
+        // GUARD (env ROBO_GUARD=1): the new defence (guard.c). It decides by who reaches the ball first; use it with ROBO_DEFENCE=0.
+        static int guard_on = -1;
+        if (guard_on < 0) {
+            const char *env = getenv("ROBO_GUARD");
+            guard_on = env ? (env[0] != '0') : CTRL_GUARD;
+        }
+        int guard_owns = 0;
+        if (guard_on && !defence_owns) {
+            GuardIn gin = {f, now, self, psi, b->last_motion.v, w->ball.valid || confident, ball, w->ball.vel, w->opp.valid, w->opp.pos, w->opp.vel, w->opp.heading};
+            Motion gm;
+            if (guard_step(&b->guard, &gin, &gm, &info.target)) {
+                motion = gm;
+                guard_owns = 1;
+                b->have_plan = 0;
+                b->phase = PHASE_TRANSIT;
+                b->fallback_phase = 0;
+            }
+        }
+        b->guard_active = guard_owns;
+        int blitz_owns = 0;
+        if (blitz_mode > 0 && !defence_owns && !guard_owns && confident && (role == ROLE_ATTACK || role == ROLE_CONTEST || role == ROLE_CLEAR || (blitz_mode > 1 && role == ROLE_BLOCK))
+            && blitz_can_take(&f, ball) && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PHASE_STRIKE)) {
+            BlitzIn bin = {f, now, self, psi, b->last_motion.v, w->ball.valid, ball, w->ball.vel, w->opp.valid, w->opp.pos, w->opp.vel, swing_enabled()};
+            if (!b->blitz_active) {
+                b->blitz.mode = 0;
+                b->blitz.stall_t0 = 0;
+                b->blitz.mode_t = now;
+            }
+            motion = blitz_control(&b->blitz, &bin);
+            if (b->blitz.kick) {
+                b->blitz.kick = 0;
+                if (b->swing_stage == 0) swing_fire(b, now, 0);
+            }
+            blitz_owns = 1;
+            b->have_plan = 0;
+            b->phase = PHASE_TRANSIT;
+            b->fallback_phase = 0;
+            info.target = ball;
+        }
+        b->blitz_active = blitz_owns;
+
+        if (defence_owns || blitz_owns || guard_owns) {
+            // motion already set
         } else if ((role == ROLE_ATTACK || role == ROLE_CONTEST || role == ROLE_CLEAR
              || (b->plan.kind == PLAN_WALL_TRAP && b->phase == PHASE_STRIKE && b->trap_stage >= 1))
             && b->have_plan && b->plan.kind != PLAN_NONE) {
@@ -1683,7 +1788,8 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                 }
                 if (fabs(err) <= align_tol()) b->align_ok++;
                 else b->align_ok = 0;
-                if (b->align_ok >= 4 || (now - b->phase_t > 3.0 && fabs(err) < 0.3)) {
+                // A line-up may never take more than ALIGN_MAX_S (user rule): then go, and let the strike steer while moving. env ROBO_ALIGN_MAX
+                if (b->align_ok >= 4 || (now - b->phase_t > 3.0 && fabs(err) < 0.3) || now - b->phase_t > env_double("ROBO_ALIGN_MAX", ALIGN_MAX_S)) {
                     b->phase = PHASE_STRIKE;
                     b->phase_t = now;
                     b->strike_ball_start = ball;
@@ -2105,6 +2211,30 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         }
     }   // !handled
 
+    // NO SPINNING (env ROBO_NOSPIN=<cm/s>): turn every on-the-spot rotation into a tight curve, forward or backward, whichever leaves more room to the walls without driving into the ball. Off by default.
+    {
+        double v_arc = env_double("ROBO_NOSPIN", 0.0);
+        if (v_arc > 0 && fabs(motion.v) < 2.0 && fabs(motion.w) > 0.5 && !info.recovering) {
+            double best = -1e9, best_v = 0;
+            for (int dir = 1; dir >= -1; dir -= 2) {
+                double th = psi, px = self.x, py = self.y, room = 1e9;
+                for (int k = 0; k < 8; k++) {   // 0.4 s along the arc
+                    th += motion.w * 0.05;
+                    px += dir * v_arc * cos(th) * 0.05;
+                    py += dir * v_arc * sin(th) * 0.05;
+                    room = fmin(room, field_wall_dist(&f, (Vec2){px, py}) - 12.0);
+                    double bf = (ball.x - px) * cos(th) + (ball.y - py) * sin(th), bl = -(ball.x - px) * sin(th) + (ball.y - py) * cos(th);
+                    if (bf > -20.0 && bf < 18.0 && fabs(bl) < 14.0 && !(dir > 0 && fabs(bl) < 2.0)) room = fmin(room, -5.0);   // would bump the ball
+                }
+                if (room > best) {
+                    best = room;
+                    best_v = dir * v_arc;
+                }
+            }
+            if (best > 0) motion.v = best_v;   // otherwise keep spinning: there is no room for a curve
+        }
+    }
+
     // THROTTLE (env ROBO_FULL=1): while driving, the faster wheel runs at m x full power, m chosen by the stage of the play. v and w are scaled together, so the curve being driven keeps its shape.
     // Turning on the spot and stops are untouched, and the safety filters below still apply. A multiplier of 0 leaves that stage at the speed the code chose.
     {
@@ -2113,7 +2243,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
             const char *env = getenv("ROBO_FULL");
             full_on = env ? (env[0] != '0') : CTRL_FULL;
         }
-        if (full_on && fabs(motion.v) > 2.0 && !info.recovering && !b->defence_was_active) {
+        if (full_on && fabs(motion.v) > 2.0 && !info.recovering && !b->defence_was_active && !b->blitz_active && !b->guard_active) {
             double m;
             if (motion.v < 0) m = throttle_env("ROBO_M_REV", THROTTLE_REV);
             else if (b->phase == PHASE_STRIKE) {
@@ -2142,7 +2272,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
             ball_clear_on = !(env && env[0] == '0');
         }
         int pushing = (b->phase == PHASE_STRIKE) || (info.fallback && b->fallback_phase == 1) || b->defence.pushing;
-        if (ball_clear_on && !pushing && !tpath_driving && !info.recovering
+        if (ball_clear_on && !pushing && !tpath_driving && !b->blitz_active && !b->guard_active && !info.recovering
             && (fabs(motion.v) > 1.0 || fabs(motion.w) > 0.05)                                                   // moving
             && (w->ball.valid || b->ball_mem.state == BALL_VISIBLE || (confident && b->ball_mem.age < 2.0))   // ball position known
             && dist(self, ball) < 60.0) {
@@ -2184,6 +2314,16 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         }
     }
 
+    // the defence gets the same never-inside-a-goal rule as blitz (the older attack routines keep their own handling: in the sim this filter cost them 2-4 s per goal). env ROBO_GOALGUARD=0
+    {
+        static int gg = -1;
+        if (gg < 0) {
+            const char *env = getenv("ROBO_GOALGUARD");
+            gg = env ? (env[0] != '0') : CTRL_GOALGUARD;
+        }
+        if (gg && b->guard_active && !info.recovering) motion = blitz_goal_guard(&f, self, psi, b->last_motion.v, motion);
+    }
+
     // ---- safety filter: never drive toward a place the robot may not be (walls, protrusions) ----
     {
         Vec2 ahead = {self.x + w->self.heading.x * motion.v * 0.35, self.y + w->self.heading.y * motion.v * 0.35};
@@ -2192,7 +2332,8 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         // A move that only grazes the wall (backing away from a ball along the wall: the 0.35 s look-ahead
         // point ends <1.5 cm closer) is not an approach: the old strict test froze the robot 25 s in the lab
         // (log 20261205_190606)
-        if (fabs(motion.v) > 1.0 && wall_ahead < wall_now - (wall_now > limit - 4.0 ? 1.5 : 0.0)
+        // blitz does its own wall handling (this filter's creep speeds would undo it); the leave-the-protrusion recovery above still applies
+        if (!b->blitz_active && fabs(motion.v) > 1.0 && wall_ahead < wall_now - (wall_now > limit - 4.0 ? 1.5 : 0.0)
             && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PHASE_STRIKE && b->trap_stage != 1)) {
             // Moving closer to a wall: cap the speed by the room left (stopping needs ~0.3 s of travel) but
             // never freeze while there is room: the robot may creep at >= 12 cm/s until its axle is within

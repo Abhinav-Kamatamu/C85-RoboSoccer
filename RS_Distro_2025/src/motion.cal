@@ -1,0 +1,10 @@
+# fitted by fit_motion.py from 20261207_145523 20261207_150140 (delay 0.156 s -> check PLAN_CMD_DELAY_S in config.h; lags 0.027/0.059 s)
+v_gain_f 0.5990
+v_db_f 9.81
+v_gain_r 0.5990
+v_db_r 9.81
+arc_gain 0.1350
+arc_db 12.15
+spin_gain 0.0811
+spin_db 12.15
+gear 1
