@@ -1,4 +1,5 @@
 #include "ident.h"
+#include "config.h"
 #include "vec2.h"
 #include <math.h>
 #include <string.h>
@@ -177,6 +178,7 @@ void ident_init_ex(int do_push, int swing_power, double swing_s, int skip_main) 
             double leg = 40.0 / (0.5 * power);   // ~40 cm of travel
             if (leg > 1.5) leg = 1.5;
             if (leg < 0.8) leg = 0.8;
+            leg = fmax(leg / drive_gear(), 0.5);   // faster gearing: same distance, less time
             pairs[pair_count].first = (Event){"drive", sign * power, sign * power, brake, leg};
             pairs[pair_count].second = (Event){"drive", -sign * power, -sign * power, brake, leg};
             pairs[pair_count].has_second = 1;
@@ -192,8 +194,8 @@ void ident_init_ex(int do_push, int swing_power, double swing_s, int skip_main) 
                 int l = arc_translate[a] + sign * arc_diff[b];
                 int r = arc_translate[a] - sign * arc_diff[b];
                 int brake = (arc_index++ % 2);
-                pairs[pair_count].first = (Event){"arc", l, r, brake, 1.0};
-                pairs[pair_count].second = (Event){"arc", -l, -r, brake, 1.0};
+                pairs[pair_count].first = (Event){"arc", l, r, brake, fmax(1.0 / drive_gear(), 0.55)};
+                pairs[pair_count].second = (Event){"arc", -l, -r, brake, fmax(1.0 / drive_gear(), 0.55)};
                 pairs[pair_count].has_second = 1;
                 pair_count++;
             }
@@ -224,8 +226,8 @@ void ident_init_ex(int do_push, int swing_power, double swing_s, int skip_main) 
         for (int rep = 0; rep < 3; rep++) {
             for (unsigned k = 0; k < sizeof push_powers / sizeof *push_powers; k++) {
                 // V4 speed estimate; contact detection below stops early / handles misestimates
-                double leg = 0.4 + (PUSH_BALL_CM + 8.0) / (0.5 * (push_powers[k] - 6.0));
-                if (leg < 0.9) leg = 0.9;
+                double leg = 0.4 + (PUSH_BALL_CM + 8.0) / (0.5 * drive_gear() * (push_powers[k] - 6.0));
+                if (leg < 0.7) leg = 0.7;
                 if (leg > 4.5) leg = 4.5;
                 add_event_with_rest("push", push_powers[k], push_powers[k], 1, leg, 3.0);
             }
@@ -239,8 +241,8 @@ void ident_init_ex(int do_push, int swing_power, double swing_s, int skip_main) 
         int power_count = (g_do_push == 2) ? 3 : 2, rep_count = (g_do_push == 2) ? 4 : 3;
         for (int rep = 0; rep < rep_count; rep++) {
             for (int k = 0; k < power_count; k++) {
-                double leg = 0.4 + (PUSH_BALL_CM + 8.0) / (0.5 * (fabs((double)reverse_powers[k]) - 6.0));
-                if (leg < 0.9) leg = 0.9;
+                double leg = 0.4 + (PUSH_BALL_CM + 8.0) / (0.5 * drive_gear() * (fabs((double)reverse_powers[k]) - 6.0));
+                if (leg < 0.7) leg = 0.7;
                 if (leg > 4.5) leg = 4.5;
                 add_event_with_rest("push", reverse_powers[k], reverse_powers[k], 1, leg, 3.0);
             }
@@ -317,8 +319,8 @@ static double needed_room(const Event *e) {
     double power = fmax(fabs(e->l), fabs(e->r));
     if (strcmp(e->kind, "swing") == 0) return 55.0;   // the struck ball travels ~50 cm: keep it off the wall
     if (strcmp(e->kind, "push") == 0)                 // travel to the ball + margin
-        return 0.5 * fmax(power - 6.0, 1.0) * fmax(e->leg - 0.4, 0.0) + 10.0;
-    return 0.4 * power * e->leg + 8.0;
+        return 0.5 * drive_gear() * fmax(power - 6.0, 1.0) * fmax(e->leg - 0.4, 0.0) + 10.0;
+    return 0.4 * drive_gear() * power * e->leg + 8.0;
 }
 
 static void emit(IdentOut *o, IdentAct act) { o->act = act; }

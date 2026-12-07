@@ -584,7 +584,14 @@ int plan_shot(const PlanIn *in, Plan *out) {
         bounce_y[0] = wall_y + side * BALL_RADIUS_CM;
         bounce_y[1] = bounce_y[0];
     }
-    for (int w = 0; w < (wall_y > -1e8 ? 1 : 2); w++) {
+    // LAST RESORT only (user rule 2026-12-07; the wall absorbs most of the bounce): none when a direct shot exists, unless the opponent sits in its lane, and none close to their goal.
+    // env ROBO_BANK_ALWAYS=1 = old behaviour (banks compete on cost).
+    int banks_allowed = 1;
+    if (!force_bank && !(getenv("ROBO_BANK_ALWAYS") && getenv("ROBO_BANK_ALWAYS")[0] != '0') && out->kind != PLAN_NONE) {
+        int blocked = in->opp_valid && seg_dist(in->ball_pos, out->aim_point, in->opp_pos) < OPP_RADIUS_CM + BALL_RADIUS_CM + 2.0;
+        if (!blocked || fabs(their_back_x - in->ball_pos.x) < BANK_MIN_DIST_CM) banks_allowed = 0;
+    }
+    for (int w = 0; banks_allowed && w < (wall_y > -1e8 ? 1 : 2); w++) {
         for (int k = 0; k < 3; k++) {
             Vec2 aim = {their_wall_x, f->mid_y + bank_aim_fractions[k] * aim_half_width};
             // Rebound geometry. A perfect mirror (equal angles) is only right for restitution 1. The wall

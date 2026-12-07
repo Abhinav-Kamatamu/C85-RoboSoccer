@@ -378,8 +378,8 @@ void drive_shape_power(Motion m, int use_regulated, double *pl_out, double *pr_o
         rotate = (m.w * 180.0 / M_PI) / SPEED_API_TO_DEGPS_GAIN;
     } else {
         // measured V5 map (plantmap.h): affine speed (dead-band ~10), tabulated in-place spin curve, 1.5x more yaw per unit while driving
-        translate = plantmap_v_to_power(m.v / g_plant_scale);
-        rotate = plantmap_w_to_power(m.w / g_plant_scale, translate);
+        translate = plantmap_v_to_power(m.v / (g_plant_scale * drive_gear()));
+        rotate = plantmap_w_to_power(m.w / (g_plant_scale * drive_gear()), translate);
     }
     *pl_out = translate + rotate;
     *pr_out = translate - rotate;

@@ -23,6 +23,16 @@
 #define SPEED_API_TO_CMPS_GAIN    1.65   // regulated-speed (ROBO_REGULATED=1) mode only
 #define SPEED_API_TO_DEGPS_GAIN   2.1
 
+// ---- drive gearing ----
+// plantmap.h was measured with the 40:24 drive train. Rebuilt 2026-12-07 to 40 -> 24 -> 12 (24 is an idler), so each wheel turns ~2x as fast for the same motor power. UNTIL the new calibration run this factor
+// scales the old map; dead-band and torque will differ. After fitting a new plantmap.h set it back to 1.0. env ROBO_GEAR overrides.
+#define DRIVE_GEAR_FACTOR         2.0
+static inline double drive_gear(void) {
+    const char *env = getenv("ROBO_GEAR");
+    double g = env ? atof(env) : DRIVE_GEAR_FACTOR;
+    return (g > 0.4 && g < 4.0) ? g : DRIVE_GEAR_FACTOR;
+}
+
 // ---- swinger (auxiliary motor) ----
 // Same port the old top roller used: MOTOR_C (0x04, API/btcomm.h). Power, swing
 // duration and range are NOT measured yet - use drive_set_aux_motor(SWINGER_PORT, p).
@@ -54,18 +64,20 @@
 // ---- planning geometry / assumptions (PLACEHOLDERS until measured; see .local/new/IDENT_HOWTO.md ruler list) ----
 #define PROTRUSION_DEPTH_CM       4.5    // goal protrusion depth beyond the end wall (user estimate, unmeasured)
 // ---- V5 body geometry (user ruler + photos 2026-12-04; all distances from the WHEEL AXLE midpoint, which is also the pivot point) ----
-#define BOT_FRONT_TIP_CM          13.5   // outrigger-arm tips (user)
-#define BOT_REAR_CM               15.5   // rear of the body (user); the licence plate overhangs a further 2.7 cm at height
+#define BOT_FRONT_TIP_CM          14.0   // axle to the front (user, rebuilt robot 2026-12-07)
+#define BOT_REAR_CM               16.5   // axle to the back (user 2026-12-07); the licence plate overhangs a further 2.7 cm at height
 #define BOT_PLATE_OVERHANG_CM     2.7    // licence plate sticks out behind the body (user): in reverse it, not the body, meets the ball first
 #define BOT_FULL_WIDTH_CM         21.6   // widest point (arm tips, user)
 #define BOT_TRACK_CM              14.0   // wheel centre to wheel centre (user; encoders+vision independently gave 14.0)
 #define BOT_COMB_FRONT_CM         7.4    // ball-pushing comb (swinger fingers, 5.7 cm wide, 1 cm off the floor) face ahead of the axle: DERIVED 2026-12-05 from the 10 cm funnel beams (2.5 cm high) running to the arm tips at 13.5 cm / +-10.8 cm
 // Tracked blob (red jersey) vs axle, MEASURED from in-place spins (circle fit, 36 spins: blob circles the pivot at 8.4 cm, pivot 7.85 cm toward the nose, 0.2 cm sideways)
 // and straight drives (blob axis is 2.6 deg off the drive direction in BOTH forward and reverse = a mounting angle): see .local/new/scripts/geom_check.py
-#define BLOB_BEHIND_AXLE_CM       7.85
+// 2026-12-07 rebuild: the jersey moved 1 cm forward (its front edge is now 2 cm ahead of the wheel, was 1 cm), so 7.85 - 1.0. VERIFY with the calibration spins.
+#define BLOB_BEHIND_AXLE_CM       6.85
 #define HEADING_BIAS_RAD          0.0449 // true drive axis = blob axis + this (2.57 deg)
 #define BOT_RADIUS_CM             17.0   // swept circle about the axle: arm-tip corner sqrt(13.5^2 + 10.8^2) = 17.3, rear 15.5
 #define BALL_RADIUS_CM            3.5
+#define BANK_MIN_DIST_CM          60.0   // no wall-bounce shot when the ball is closer than this to their goal
 #define OPP_RADIUS_CM             15.0
 #define PLAN_STANDOFF_CM          40.0   // ball centre -> strike pose distance (robot axle behind the ball)
 #define PLAN_STANDOFF_MIN_CM      24.0   // must exceed BALL_R+BOT_R+3 so the strike pose lies outside the ball obstacle
@@ -272,17 +284,49 @@
 #define TPATH_V_FAST              45.0   // arc speeds (cm/s)
 #define TPATH_V_SLOW              28.0
 #define TPATH_V_REV               32.0
-#define TPATH_GATE_CM             26.0   // "ready to shoot": axle this far behind the ball on the shot line, facing it, moving forward
+#define TPATH_GATE_CM             32.0   // "ready to shoot": axle this far behind the ball on the shot line, facing it, moving forward
+#define TPATH_GATE_MIN_CM         22.0   // shortest run-up the gate may shrink to near a wall
 #define TPATH_ENTRY_LAT_CM        5.5    // enter STRIKE only this close to the shot line; env ROBO_TPATH_LAT
+#define TPATH_STRAIGHT_ARCS       0      // BROKEN above 0 (2026-12-06): the search keeps one route per cell, so a straight-ending one is usually pruned: routes found 560/600 -> 39/600. To straighten out, use a longer TPATH_GATE_CM
+#define TPATH_ENTRY_HEAD_RAD      0.30   // enter STRIKE only if pointing within this of the shot line; env ROBO_TPATH_HEAD
 #define TPATH_GOAL_CM             5.0
 #define TPATH_GOAL_RAD            0.16
 #define TPATH_WALL_CM             12.5   // stay inside the wall-safety filter's band, or it would zero our commands
 #define TPATH_BALL_CM             21.0   // axle-to-ball keep-out: the funnel corners reach 17.3 cm, plus the ball radius
 #define TPATH_GEAR_HOLD_S         0.7    // minimum time in one gear
+#define TPATH_SWITCH_PENALTY_S    1.0    // extra cost of starting against the committed gear (replaces a second, unrestricted search)
 #define TPATH_GEAR_COST_S         0.35   // cost of switching between forward and reverse
 #define SWING_CARRY_MAX_S         2.5    // after first contact, keep pushing this long at most while waiting for the kick gate
-#define SWING_HEAD_MIN_RAD        0.055  // distance-scaled kick heading gate: lower and upper bounds
+#define SWING_HEAD_MIN_RAD        0.030  // distance-scaled kick heading gate: lower and upper bounds
 #define SWING_HEAD_MAX_RAD        0.13
+#define SWING_MAX_DIST_CM         999.0  // carry the ball until the aim point is this close before kicking. env ROBO_SWING_DIST
+#define SWING_HEAD_K              0.30   // strict kick heading tolerance = K x the angle that still fits the scoring slot (was 0.7)
+#define SWING_HEAD_RELAX          1.4    // after 0.5-1.3 s of pushing: tolerance x this
+#define SWING_LAST_S              1.5    // last resort: from this long after contact (or near the goal line) open to SWING_HEAD_LAST_RAD
+#define SWING_HEAD_LAST_RAD       0.13
+#define STRIKE_HOLD_F_CM          28.0   // ball closer ahead than this -> steer the heading onto the shot (0.001 = off). env ROBO_STRIKE_HOLD
+#define STRIKE_HOLD_LAT_CM        6.0
+// Capture through the inward tips at the arm ends (gap ~11 cm for a 6.7 cm ball, so the ball must be within ~2 cm of centre when they reach it). env ROBO_CAPTURE=1
+#define CTRL_CAPTURE              0
+// Throttle (env ROBO_FULL=1): fraction of full wheel power per stage (0 = leave the code's own speed). env ROBO_M_FAR / NEAR / CAPTURE / AIM / REV
+#define CTRL_FULL                 0
+#define THROTTLE_FAR              1.0    // more than THROTTLE_NEAR_CM from the ball
+#define THROTTLE_NEAR             0.85
+#define THROTTLE_NEAR_CM          35.0
+#define THROTTLE_CAPTURE          0.0    // final push before the ball is inside the funnel
+#define THROTTLE_AIM              0.0    // ball inside, lining up the kick
+#define THROTTLE_REV              0.9
+#define THROTTLE_W_MAX            3.5    // rad/s: never scale the turn rate beyond this
+#define CAPTURE_ZONE_F_CM         32.0   // ball this close ahead: steer to centre on it
+#define CAPTURE_TIP_F_CM          14.0   // where the tips are, ahead of the axle
+#define CAPTURE_LAT_CM            1.6    // allowed offset at the tips; more -> back off and try again
+#define CAPTURE_V_CMPS            30.0
+#define CAPTURE_CLEAR_CM          2.0    // ball farther than tips + this: turn in; nearer and off-centre: back off
+#define CAPTURE_SLOW_CM           3.0    // slow down as the offset still to remove reaches this, near the tips
+#define CAPTURE_VFLOOR            0.05   // slowest forward fraction while turning in
+#define CAPTURE_K                 6.0
+#define STRIKE_HOLD_K             5.0
+#define STRIKE_HOLD_WMAX          3.0
 #define SWING_LAT_RELAXED_CM      4.5    // lateral gate after waiting / near the goal
 #define SWING_LAT_CM              2.0     // ... within this of the robot's axis ...
 #define SWING_AIM_BIAS_DEG        4.6    // swinger aim calibration: the robot must point this many degrees (+ = same sense as psi) BEYOND the shot direction for the ball to leave on it. Lab log 20261205_203541 (20 kicks): ball direction error = -6.4 deg - 1.4 x heading error (r = -0.75) -> offset = 6.4/1.4. PER ROBOT BUILD: re-measure with scripts/swing_bias.py after any change to the arm/funnel; env ROBO_SWING_BIAS_DEG

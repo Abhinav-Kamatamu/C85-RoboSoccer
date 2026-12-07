@@ -72,7 +72,7 @@ static int heap_pop(void) {
 }
 
 // The arcs. v is never 0: no turning on the spot. Turn rates at each speed stay inside what the wheels can do.
-static const double PRIM_V[] = {TPATH_V_FAST, TPATH_V_FAST, TPATH_V_FAST, TPATH_V_FAST, TPATH_V_FAST,
+static double PRIM_V[] = {TPATH_V_FAST, TPATH_V_FAST, TPATH_V_FAST, TPATH_V_FAST, TPATH_V_FAST,
                                 TPATH_V_SLOW, TPATH_V_SLOW, TPATH_V_SLOW, TPATH_V_SLOW, TPATH_V_SLOW,
                                 -TPATH_V_REV, -TPATH_V_REV, -TPATH_V_REV, -TPATH_V_REV, -TPATH_V_REV};
 static const double PRIM_W[] = {-1.8, -0.8, 0.0, 0.8, 1.8,
@@ -85,6 +85,7 @@ typedef struct {
     double wall_margin;   // required clearance (relaxed if we already start closer than that)
     double opp_radius;
     double ball_radius;
+    double shot_psi;
 } Checks;
 
 static double wall_clearance(const Field *f, Vec2 p) {
@@ -95,12 +96,15 @@ static int pose_ok(const Checks *c, double x, double y, double th) {
     const TpathIn *in = c->in;
     Vec2 p = {x, y};
     if (!field_robot_ok(&in->f, p, c->wall_margin)) return 0;
-    if (in->opp_valid && hypot(x - in->opp.x, y - in->opp.y) < c->opp_radius) return 0;
-    double rx = x - in->ball.x, ry = y - in->ball.y, d = hypot(rx, ry);
-    if (d < c->ball_radius) {
+    if (in->opp_valid) {
+        double ox = x - in->opp.x, oy = y - in->opp.y;
+        if (c->opp_radius > 0 && ox * ox + oy * oy < c->opp_radius * c->opp_radius) return 0;
+    }
+    double rx = x - in->ball.x, ry = y - in->ball.y;
+    if (c->ball_radius > 0 && rx * rx + ry * ry < c->ball_radius * c->ball_radius) {
         // only the straight corridor behind the ball, roughly facing along the shot, may come this close
         double along = rx * in->shot_dir.x + ry * in->shot_dir.y, lat = -rx * in->shot_dir.y + ry * in->shot_dir.x;
-        double off = fabs(wrap_angle(th - atan2(in->shot_dir.y, in->shot_dir.x)));
+        double off = fabs(wrap_angle(th - c->shot_psi));
         if (!(along < -8.0 && fabs(lat) < 3.5 && off < 0.4)) return 0;
     }
     return 1;
@@ -115,27 +119,58 @@ static int cell_of(double x, double y, double th) {
     return (ix * NY + iy) * NT + it;
 }
 
-static void arc_step(double *x, double *y, double *th, double v, double w, double dt) {
-    double t0 = *th, t1 = t0 + w * dt;
-    if (fabs(w) < 1e-6) {
-        *x += v * cos(t0) * dt;
-        *y += v * sin(t0) * dt;
-    } else {
-        *x += v / w * (sin(t1) - sin(t0));
-        *y -= v / w * (cos(t1) - cos(t0));
+// Each arc is applied by ROTATING the heading vector (cos, sin) with constants worked out once per primitive. Profiling (valgrind cachegrind, 2026-12-06) showed 43 % of all instructions in sin/cos: they were
+// recomputed for every one of the 15 arcs tried at every node. Now: one sin/cos per node, a few multiplications per arc.
+typedef struct {
+    double cd, sd;   // cos / sin of the heading change over half a step
+    double radius;   // v / w (0 for a straight arc)
+    double ds;       // v * half step, used when straight
+    double dth;      // heading change over half a step
+} HalfArc;
+static HalfArc half_arc[32];
+static double env_speed(const char *name, double dflt) {
+    const char *env = getenv(name);
+    return (env && atof(env) > 0) ? atof(env) : dflt;
+}
+static void prepare_arcs(void) {
+    static int done = 0;
+    if (done) return;
+    // env ROBO_TP_VFAST / VSLOW / VREV override the arc speeds (the first five arcs are fast, the next five slow, the last five reverse)
+    double fast = env_speed("ROBO_TP_VFAST", TPATH_V_FAST), slow = env_speed("ROBO_TP_VSLOW", TPATH_V_SLOW), rev = env_speed("ROBO_TP_VREV", TPATH_V_REV);
+    for (int k = 0; k < NPRIM; k++) PRIM_V[k] = k < 5 ? fast : (k < 10 ? slow : -rev);
+    for (int k = 0; k < NPRIM; k++) {
+        double h = STEP_S * 0.5, dth = PRIM_W[k] * h;
+        half_arc[k] = (HalfArc){cos(dth), sin(dth), fabs(PRIM_W[k]) < 1e-6 ? 0.0 : PRIM_V[k] / PRIM_W[k], PRIM_V[k] * h, dth};
     }
-    *th = wrap_angle(t1);
+    done = 1;
+}
+// advance half a step along arc k from (x, y) with heading vector (c, s) and angle th
+static inline void arc_half(const HalfArc *a, double *x, double *y, double *th, double *c, double *s) {
+    double c1 = *c * a->cd - *s * a->sd, s1 = *s * a->cd + *c * a->sd;
+    if (a->radius == 0.0) {
+        *x += a->ds * *c;
+        *y += a->ds * *s;
+    } else {
+        *x += a->radius * (s1 - *s);
+        *y -= a->radius * (c1 - *c);
+    }
+    *c = c1;
+    *s = s1;
+    *th += a->dth;
+    if (*th > M_PI) *th -= 2 * M_PI;
+    else if (*th < -M_PI) *th += 2 * M_PI;
 }
 
 static float heuristic(double x, double y, Vec2 goal) {
     double d = hypot(x - goal.x, y - goal.y) - TPATH_GOAL_CM;
-    return (float)(d > 0 ? d / TPATH_V_FAST : 0.0);
+    return (float)(d > 0 ? d / PRIM_V[0] : 0.0);
 }
 
 int tpath_plan(const TpathIn *in, Vec2 start, double psi, Vec2 goal, double goal_psi, Motion prev, TpathOut *out) {
     memset(out, 0, sizeof *out);
 
-    Checks c = {in, TPATH_WALL_CM, OPP_RADIUS_CM + BOT_RADIUS_CM + 1.0, TPATH_BALL_CM};
+    Checks c = {in, TPATH_WALL_CM, OPP_RADIUS_CM + BOT_RADIUS_CM + 1.0, TPATH_BALL_CM, atan2(in->shot_dir.y, in->shot_dir.x)};
+    prepare_arcs();
     // if we already stand closer to something than allowed, only forbid getting closer still
     double wall_now = wall_clearance(&in->f, start);
     if (wall_now < c.wall_margin) c.wall_margin = wall_now - 1.0;
@@ -167,22 +202,30 @@ int tpath_plan(const TpathIn *in, Vec2 start, double psi, Vec2 goal, double goal
         out->expanded++;
 
         if (n->prim >= 0 && PRIM_V[n->prim] > 0 && hypot(n->x - goal.x, n->y - goal.y) < TPATH_GOAL_CM
-            && fabs(wrap_angle(n->th - goal_psi)) < TPATH_GOAL_RAD) {
-            found = i;
-            break;
+            && fabs(wrap_angle(n->th - goal_psi)) < (in->goal_rad > 0 ? in->goal_rad : TPATH_GOAL_RAD)) {
+            // straightened out: the last straight_arcs arcs drive forward without turning
+            int straight = 0;
+            for (int j = i; j >= 0 && nodes[j].prim >= 0 && straight < in->straight_arcs; j = nodes[j].parent, straight++)
+                if (PRIM_V[nodes[j].prim] <= 0 || PRIM_W[nodes[j].prim] != 0.0) break;
+            if (straight >= in->straight_arcs) {
+                found = i;
+                break;
+            }
         }
         int prev_gear = n->prim >= 0 ? (PRIM_V[n->prim] > 0 ? 1 : -1) : (prev.v > 3 ? 1 : prev.v < -3 ? -1 : 0);
 
+        double node_c = cos((double)n->th), node_s = sin((double)n->th);
         for (int k = 0; k < NPRIM; k++) {
-            if (n->prim < 0 && in->first_gear && (PRIM_V[k] > 0 ? 1 : -1) != in->first_gear) continue;
-            double x = n->x, y = n->y, th = n->th;
-            arc_step(&x, &y, &th, PRIM_V[k], PRIM_W[k], STEP_S * 0.5);
+            double x = n->x, y = n->y, th = n->th, cc = node_c, ss = node_s;
+            arc_half(&half_arc[k], &x, &y, &th, &cc, &ss);
             if (!pose_ok(&c, x, y, th)) continue;
-            arc_step(&x, &y, &th, PRIM_V[k], PRIM_W[k], STEP_S * 0.5);
+            arc_half(&half_arc[k], &x, &y, &th, &cc, &ss);
             if (!pose_ok(&c, x, y, th)) continue;
 
             double cost = STEP_S;
             int gear = PRIM_V[k] > 0 ? 1 : -1;
+            // committed gear: a PENALTY, not a ban, so one search still finds the other way when it is the only (or a much faster) one
+            if (n->prim < 0 && in->first_gear && gear != in->first_gear) cost += TPATH_SWITCH_PENALTY_S;
             if (prev_gear && gear != prev_gear) cost += TPATH_GEAR_COST_S;           // stopping and reversing takes real time
             if (gear < 0) cost *= 1.08;                                               // reversing is a little less trusted
             if (n->prim >= 0) cost += 0.006 * fabs(PRIM_W[k] - PRIM_W[n->prim]);      // prefer smooth turn rates

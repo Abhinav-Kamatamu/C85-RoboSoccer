@@ -108,6 +108,10 @@ typedef struct {
     int vh_i, cw_i, hit_off_init;
     double hit_off_deg, kick_pred_dir;
     int tp_gear;            // time-optimal planner: committed gear (+1/-1) and since when
+    double fire_relax;      // how far the kick gates had been relaxed when the last kick was commanded (0 strict .. 1)
+    double tp_handover, tp_handover_off;   // time of the last planner hand-over to STRIKE and the heading offset it believed it had
+    double cap_phase_t; int cap_state;   // capture through the funnel tips: 0 centring, 1 inside, 2 backing off
+    int tp_calls, tp_found; // how often it was asked, and how often it found a route (a planner that silently fails falls back to the old approach)
     double tp_gear_t;
 
     Vec2 plan_opp;                // opponent position the plan was made for

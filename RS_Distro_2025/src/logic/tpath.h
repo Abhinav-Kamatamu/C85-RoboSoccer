@@ -22,7 +22,9 @@ typedef struct {
     Vec2 shot_dir;    // unit vector the ball should leave in
     int opp_valid;
     Vec2 opp;
-    int first_gear;   // 0 = either; +1 / -1 = the FIRST arc must drive this way (the caller commits to a gear so replanning cannot flip it every frame)
+    int straight_arcs; // the path must END with this many straight (no turning), forward arcs of 0.2 s each: the robot is lined up and settled when it gets there
+    double goal_rad;  // heading tolerance at the end of the path (0 = TPATH_GOAL_RAD)
+    int first_gear;   // 0 = no preference; +1 / -1 = the gear we are committed to: starting the other way costs TPATH_SWITCH_PENALTY_S extra (so replanning cannot flip it every frame)
 } TpathIn;
 
 typedef struct {

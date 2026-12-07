@@ -1,6 +1,7 @@
 #include "soccer.h"
 #include "tpath.h"
 #include "config.h"
+#include "plantmap.h"
 #include "vec2.h"
 #include <math.h>
 #include <stdlib.h>
@@ -8,6 +9,7 @@
 #include <stdio.h>
 
 static double env_double(const char *name, double dflt);
+static double throttle_env(const char *name, double dflt);
 static double align_tol(void);
 
 static double wrap(double a) {
@@ -185,6 +187,11 @@ static double point_seg_dist(Vec2 a, Vec2 b, Vec2 c) {
 
 // Numeric env override (used for field-test tuning, e.g. ROBO_VCURVE = approach speed on the curve
 // (cm/s), ROBO_CURVE_K = Hermite tangent length multiplier). Non-positive / missing -> dflt.
+static double throttle_env(const char *name, double dflt) {
+    const char *env = getenv(name);
+    return env ? atof(env) : dflt;   // unlike env_double, 0 is a meaningful value here
+}
+
 static double env_double(const char *name, double dflt) {
     const char *env = getenv(name);
     return (env && atof(env) > 0) ? atof(env) : dflt;
@@ -1402,29 +1409,38 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                     if (tpath_on && (plan->kind == PLAN_DIRECT || plan->kind == PLAN_BANK) && !plan->reverse && !plan->unstick) {
                         Vec2 u = plan->push_dir;
                         double gate_cm = env_double("ROBO_TPATH_GATE", TPATH_GATE_CM), gate_lat = env_double("ROBO_TPATH_LAT", TPATH_ENTRY_LAT_CM);
+                        double entry_head = env_double("ROBO_TPATH_HEAD", TPATH_ENTRY_HEAD_RAD);   // how far off the shot line the robot may point when STRIKE takes over
+                        // The run-up must FIT: with the ball near our end a long gate put the ready pose inside the wall, the planner found no route and the old stop-and-pivot driver took over (log 20261206_200344, kicks 3 and 8)
+                        while (gate_cm > TPATH_GATE_MIN_CM && !field_robot_ok(&f, (Vec2){ball.x - u.x * gate_cm, ball.y - u.y * gate_cm}, TPATH_WALL_CM + 1.0)) gate_cm -= 2.0;
                         Vec2 ready = {ball.x - u.x * gate_cm, ball.y - u.y * gate_cm};
                         double ready_psi = atan2(u.y, u.x), head_off = fabs(wrap(ready_psi - psi));
                         double along = (self.x - ball.x) * u.x + (self.y - ball.y) * u.y, lat = fabs(-(self.x - ball.x) * u.y + (self.y - ball.y) * u.x);
                         // ready: at the pose, or already inside the corridor between it and the ball
-                        if ((dist(self, ready) < TPATH_GOAL_CM + 1.0 && lat < gate_lat && head_off < TPATH_GOAL_RAD + 0.05)
-                            || (along < -9.0 && along > -gate_cm - 6.0 && lat < gate_lat && head_off < 0.30)) {
+                        if ((dist(self, ready) < TPATH_GOAL_CM + 1.0 && lat < gate_lat && head_off < fmin(TPATH_GOAL_RAD + 0.05, entry_head))
+                            || (along < -9.0 && along > -gate_cm - 6.0 && lat < gate_lat && head_off < entry_head)) {
                             b->phase = PHASE_STRIKE;
                             b->phase_t = now;
                             b->strike_ball_start = ball;
                             b->in_contact = 0;
                             b->gear = 1;
+                            b->tp_handover = now;
+                            b->tp_handover_off = head_off;
                             motion = (Motion){TPATH_V_SLOW, clamp(2.2 * wrap(ready_psi - psi), -2.0, 2.0)};
                             break;
                         }
                         // commit to forward/reverse for TPATH_GEAR_HOLD_S: replanning from scratch every frame otherwise flips the gear each frame and the robot stands still (seen 35 s in the sim)
                         int hold = (b->tp_gear && now - b->tp_gear_t < TPATH_GEAR_HOLD_S) ? b->tp_gear : 0;
-                        TpathIn tp_in = {f, ball, u, w->opp.valid, w->opp.pos, hold};
+                        static int straight_arcs = -1;
+                        if (straight_arcs < 0) {
+                            const char *env = getenv("ROBO_TPATH_STRAIGHT");
+                            straight_arcs = env ? atoi(env) : TPATH_STRAIGHT_ARCS;
+                        }
+                        // the path must END inside what the hand-over accepts, or the robot would hover at a pose the check rejects
+                        TpathIn tp_in = {f, ball, u, w->opp.valid, w->opp.pos, straight_arcs, fmin(TPATH_GOAL_RAD, 0.8 * entry_head), hold};
                         TpathOut tp_out;
                         int tp_ok = tpath_plan(&tp_in, self, psi, ready, ready_psi, b->last_motion, &tp_out);
-                        if (!tp_ok && hold) {
-                            tp_in.first_gear = 0;
-                            tp_ok = tpath_plan(&tp_in, self, psi, ready, ready_psi, b->last_motion, &tp_out);
-                        }
+                        b->tp_calls++;
+                        b->tp_found += tp_ok;
                         if (tp_ok) {
                             motion = tp_out.first;
                             int gear_now = motion.v > 0 ? 1 : -1;
@@ -1686,6 +1702,19 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
 
                 // ---- normal strike: pure pursuit along the shot line ----
                 Vec2 u = plan->push_dir;
+                // RE-AIM from where the ball is NOW: push_dir was fixed when the plan was made, but the ball is pushed along during the strike, so by kick time the line to the aim point has changed.
+                // env ROBO_REAIM=0 = old behaviour.
+                static int reaim = -1;
+                if (reaim < 0) {
+                    const char *env = getenv("ROBO_REAIM");
+                    reaim = env ? (env[0] != '0') : 1;
+                }
+                if (reaim && swing_enabled() && plan->kind == PLAN_DIRECT && !plan->reverse && !plan->unstick) {
+                    Vec2 to_aim = {plan->aim_point.x - ball.x, plan->aim_point.y - ball.y};
+                    double len = hypot(to_aim.x, to_aim.y);
+                    if (len > 15.0) u = (Vec2){to_aim.x / len, to_aim.y / len};
+                }
+                double aim_psi = (plan->reverse || plan->unstick) ? plan->approach_heading : atan2(u.y, u.x);
                 // line_off: the unstick scoop runs beside the ball, not through it
                 Vec2 line_point = {ball.x + plan->line_off.x, ball.y + plan->line_off.y};
                 double along = (self.x - line_point.x) * u.x + (self.y - line_point.y) * u.y;
@@ -1712,36 +1741,90 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                                         plan->unstick ? plan->v_strike : (swing_strike ? env_double("ROBO_SWING_V", SWING_APPROACH_V) : CTRL_V_STRIKE),
                                         1.0, &arrived);
                 info.target = look_ahead;
+                // With the ball just ahead, steer the HEADING onto the shot instead of the robot onto the line (the ball leaves along the heading, so a line-following correction is itself aim error)
+                {
+                    double hold_f = env_double("ROBO_STRIKE_HOLD", STRIKE_HOLD_F_CM);
+                    double bf = (ball.x - self.x) * cos(psi) + (ball.y - self.y) * sin(psi), bl = -(ball.x - self.x) * sin(psi) + (ball.y - self.y) * cos(psi);
+                    if (swing_strike && hold_f > 0.5 && bf > 5.0 && bf < hold_f && fabs(bl) < env_double("ROBO_STRIKE_HOLD_LAT", STRIKE_HOLD_LAT_CM)) {
+                        double he = wrap(aim_psi + swing_bias - (use_hit ? hit_dir : psi));
+                        double wmax = env_double("ROBO_STRIKE_HOLD_W", STRIKE_HOLD_WMAX);
+                        motion.v = env_double("ROBO_SWING_V", SWING_APPROACH_V);
+                        motion.w = clamp(env_double("ROBO_STRIKE_HOLD_K", STRIKE_HOLD_K) * he, -wmax, wmax);
+                    }
+                }
+
+                // CAPTURE: get the ball through the funnel tips first (centre on the BALL, not on the shot line), aim afterwards.
+                {
+                    static int cap_on = -1;
+                    if (cap_on < 0) {
+                        const char *env = getenv("ROBO_CAPTURE");
+                        cap_on = env ? (env[0] != '0') : CTRL_CAPTURE;
+                    }
+                    if (cap_on && swing_strike) {
+                        if (b->cap_phase_t != b->phase_t) {
+                            b->cap_phase_t = b->phase_t;
+                            b->cap_state = 0;
+                        }
+                        double bf = (ball.x - self.x) * cos(psi) + (ball.y - self.y) * sin(psi), bl = -(ball.x - self.x) * sin(psi) + (ball.y - self.y) * cos(psi);
+                        double tip_f = env_double("ROBO_CAPTURE_TIP", CAPTURE_TIP_F_CM), lat_max = env_double("ROBO_CAPTURE_LAT", CAPTURE_LAT_CM);
+                        if (b->cap_state != 1 && bf > 4.0 && bf < tip_f - 1.0 && fabs(bl) < 5.0) b->cap_state = 1;
+                        if (b->cap_state == 1 && (bf > tip_f + 3.0 || fabs(bl) > 8.0)) b->cap_state = 0;   // it got away
+                        // Reverse ONLY when the ball is already level with a tip and off to the side. While it is still clear of the tips, turning toward it is enough (a turn moves the ball sideways in our frame by
+                        // distance x angle), so curve in, slowing to a turn on the spot if the offset is large and the ball close. (The first version backed off 8 cm before the tips: real log 2026-12-06 19:48, six
+                        // back-offs in 12 s.) env ROBO_CAPTURE_CLEAR = how far beyond the tips counts as "clear".
+                        double clear_f = tip_f + env_double("ROBO_CAPTURE_CLEAR", CAPTURE_CLEAR_CM);
+                        if (b->cap_state == 0 && bf > 0 && bf < clear_f && fabs(bl) > lat_max + 0.7) b->cap_state = 2;
+                        if (b->cap_state == 2 && (bf > clear_f + 2.5 || fabs(bl) < 0.6 * lat_max)) b->cap_state = 0;
+                        if (b->cap_state == 2) {
+                            motion = (Motion){-28.0, 0.0};
+                        } else if (b->cap_state == 0 && bf > 0 && bf < CAPTURE_ZONE_F_CM) {
+                            double bearing = atan2(bl, bf);
+                            double v_cap = env_double("ROBO_CAPTURE_V", CAPTURE_V_CMPS);
+                            double off = fmax(0.0, fabs(bl) - lat_max);                  // cm too far off to drive in now
+                            double near = clamp((clear_f + 10.0 - bf) / 10.0, 0.0, 1.0);   // 0 far out ... 1 at the tips
+                            motion.v = v_cap * clamp(1.0 - near * off / env_double("ROBO_CAPTURE_SLOW", CAPTURE_SLOW_CM), env_double("ROBO_CAPTURE_VMIN", CAPTURE_VFLOOR), 1.0);
+                            motion.w = clamp(env_double("ROBO_CAPTURE_K", CAPTURE_K) * bearing, -3.0, 3.0);
+                        }
+                    }
+                }
 
                 if (swing_strike && b->swing_stage == 0 && (w->ball.valid || b->ball_mem.state == BALL_VISIBLE || b->ball_mem.age < 0.3)) {
                     // Swinger shot: the ball is TOUCHING the comb (it has been pushed along) and we point along
                     // the shot: kick while still creeping forward
                     double ball_fwd = (ball.x - self.x) * cos(psi) + (ball.y - self.y) * sin(psi);
                     double ball_lat = -(ball.x - self.x) * sin(psi) + (ball.y - self.y) * cos(psi);
-                    // Heading gate scaled by the shot distance: the angle that still fits the scoring slot is larger up close (about 6 deg at 40 cm, 3 deg at 85 cm). env ROBO_SWING_HEAD fixes it.
+                    // Heading gate scaled by the shot distance: the angle that still fits the scoring slot is larger up close. env ROBO_SWING_HEAD fixes the strict value.
                     double shot_len = fmax(dist(ball, plan->aim_point), 10.0);
-                    double head_gate = clamp(0.7 * atan2(0.5 * GOAL_SCORE_WIDTH_CM - BALL_RADIUS_CM, shot_len), SWING_HEAD_MIN_RAD, SWING_HEAD_MAX_RAD);
-                    if (getenv("ROBO_SWING_HEAD")) head_gate = env_double("ROBO_SWING_HEAD", SWING_HEAD_RAD);
-                    // Start strict, relax when it is not going to get better: the ball often settles ~3 cm off-centre against a funnel beam, and a close, slightly worse kick beats pushing on and giving up.
-                    double lat_gate = env_double("ROBO_SWING_LAT", SWING_LAT_CM), relax = b->in_contact ? clamp((now - b->contact_t - 0.5) / 0.8, 0.0, 1.0) : 0.0;
-                    if (b->in_contact && fabs(self.x - field_inner_x(&f, 0)) < CTRL_CARRY_STOP_CM + 14.0) relax = 1.0;   // last chance before the goal-line brake
-                    lat_gate += relax * (SWING_LAT_RELAXED_CM - lat_gate);
-                    head_gate += relax * (SWING_HEAD_MAX_RAD - head_gate);
+                    double head_gate = clamp(env_double("ROBO_SWING_HEAD_K", SWING_HEAD_K) * atan2(0.5 * GOAL_SCORE_WIDTH_CM - BALL_RADIUS_CM, shot_len), SWING_HEAD_MIN_RAD, SWING_HEAD_MAX_RAD);
+                    if (getenv("ROBO_SWING_HEAD")) head_gate = env_double("ROBO_SWING_HEAD", SWING_HEAD_MIN_RAD);
+                    // Start strict, relax a little after some pushing, and only as a LAST RESORT open wide: a close, slightly worse kick beats pushing on and giving up. The ball often settles ~3 cm off-centre against a funnel beam.
+                    double age = b->in_contact ? now - b->contact_t : 0.0;
+                    double lat_gate = env_double("ROBO_SWING_LAT", SWING_LAT_CM), relax = b->in_contact ? clamp((age - 0.5) / 0.8, 0.0, 1.0) : 0.0;
+                    int near_goal = b->in_contact && fabs(self.x - field_inner_x(&f, 0)) < CTRL_CARRY_STOP_CM + 14.0;   // last chance before the goal-line brake
+                    if (near_goal) relax = 1.0;
+                    double last = near_goal ? 1.0 : (b->in_contact ? clamp((age - env_double("ROBO_SWING_LAST_S", SWING_LAST_S)) / 0.4, 0.0, 1.0) : 0.0);
+                    lat_gate += relax * (env_double("ROBO_SWING_LAT_MAX", SWING_LAT_RELAXED_CM) - lat_gate);
+                    head_gate += relax * (env_double("ROBO_SWING_HEAD_RELAX", SWING_HEAD_RELAX) - 1.0) * head_gate;
+                    head_gate += last * fmax(0.0, env_double("ROBO_SWING_HEAD_LAST", SWING_HEAD_LAST_RAD) - head_gate);
+                    double kick_err = fabs(wrap(aim_psi + swing_bias - (use_hit ? hit_dir : psi)));
                     if (ball_fwd <= env_double("ROBO_SWING_TRIG_F", SWING_TRIGGER_F_CM) && ball_fwd >= SWING_TRIGGER_MIN_F_CM
                         && fabs(ball_lat) <= lat_gate
-                        && fabs(wrap(plan->approach_heading + swing_bias - (use_hit ? hit_dir : psi))) <= head_gate) {
+                        && kick_err <= head_gate
+                        // Carry a long direct shot closer first: the swinger scatters ~5 deg, so every extra cm of distance widens the miss. Not applied as a last resort.
+                        && (plan->kind != PLAN_DIRECT || shot_len <= env_double("ROBO_SWING_DIST", SWING_MAX_DIST_CM) || last >= 0.99)) {
                         if (getenv("SWING_DBG")) {
                             fprintf(stderr, "SWINGFIRE t=%.3f f=%.1f l=%.1f head_err=%.1f v=%.1f kind=%d aim=(%.0f,%.0f) ball=(%.1f,%.1f) self=(%.1f,%.1f)\n",
-                                    now, ball_fwd, ball_lat, wrap(plan->approach_heading - psi) * 57.3, b->last_motion.v, plan->kind,
+                                    now, ball_fwd, ball_lat, wrap(aim_psi - psi) * 57.3, b->last_motion.v, plan->kind,
                                     plan->aim_point.x, plan->aim_point.y, ball.x, ball.y, self.x, self.y);
                         }
+                        b->fire_relax = relax;
                         swing_fire(b, now, plan->kind == PLAN_BANK);
                         if (plan->kind == PLAN_DIRECT) {
                             // Track where this kick goes, to adapt the aim bias
                             b->kick_tracking = 1;
                             b->kick_t = now;
                             b->kick_aim = plan->aim_point;
-                            b->kick_head_err = wrap(plan->approach_heading - psi);
+                            b->kick_head_err = wrap(aim_psi - psi);
                             b->kick_pred_dir = use_hit ? hit_dir : psi;
                             b->kick_have_launch = 0;
                             b->kick_have_prev = 0;
@@ -1792,7 +1875,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                     if (swing_carry && b->in_contact) {
                         double bf = (ball.x - self.x) * cos(psi) + (ball.y - self.y) * sin(psi), bl = -(ball.x - self.x) * sin(psi) + (ball.y - self.y) * cos(psi);
                         release = (w->ball.valid && (bf > 24.0 || bf < 3.0 || fabs(bl) > 9.0))
-                               || fabs(self.x - field_inner_x(&f, 0)) < CTRL_CARRY_STOP_CM || now - b->contact_t > SWING_CARRY_MAX_S;
+                               || fabs(self.x - field_inner_x(&f, 0)) < CTRL_CARRY_STOP_CM || now - b->contact_t > env_double("ROBO_SWING_CARRY_MAX", SWING_CARRY_MAX_S);
                     } else if (b->in_contact) {
                         if (plan->unstick && (plan->carry_dir.x != 0 || plan->carry_dir.y != 0)) {
                             // Carry the ball off the wall, then let it go
@@ -1926,6 +2009,35 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
             }
         }
     }   // !handled
+
+    // THROTTLE (env ROBO_FULL=1): while driving, the faster wheel runs at m x full power, m chosen by the stage of the play. v and w are scaled together, so the curve being driven keeps its shape.
+    // Turning on the spot and stops are untouched, and the safety filters below still apply. A multiplier of 0 leaves that stage at the speed the code chose.
+    {
+        static int full_on = -1;
+        if (full_on < 0) {
+            const char *env = getenv("ROBO_FULL");
+            full_on = env ? (env[0] != '0') : CTRL_FULL;
+        }
+        if (full_on && fabs(motion.v) > 2.0 && !info.recovering) {
+            double m;
+            if (motion.v < 0) m = throttle_env("ROBO_M_REV", THROTTLE_REV);
+            else if (b->phase == PHASE_STRIKE) {
+                double ball_fwd = (ball.x - self.x) * cos(psi) + (ball.y - self.y) * sin(psi);
+                m = ball_fwd < CAPTURE_TIP_F_CM ? throttle_env("ROBO_M_AIM", THROTTLE_AIM) : throttle_env("ROBO_M_CAPTURE", THROTTLE_CAPTURE);
+            } else m = dist(self, ball) > THROTTLE_NEAR_CM ? throttle_env("ROBO_M_FAR", THROTTLE_FAR) : throttle_env("ROBO_M_NEAR", THROTTLE_NEAR);
+            if (m > 0) {
+                double target = fmin(m, 1.0) * MAX_POWER, lo = 0.0, hi = 5.0;
+                for (int i = 0; i < 24; i++) {   // peak wheel power grows with the scale: bisect for the scale that hits the target
+                    double k = 0.5 * (lo + hi), t = plantmap_v_to_power(k * motion.v / b->v_gain / drive_gear()), r = plantmap_w_to_power(k * motion.w / b->w_gain / drive_gear(), t);
+                    if (fabs(t) + fabs(r) > target) hi = k;
+                    else lo = k;
+                }
+                double k = fmin(lo, THROTTLE_W_MAX / fmax(fabs(motion.w), 1e-9));
+                motion.v *= k;
+                motion.w *= k;
+            }
+        }
+    }
 
     // ---- ball-clear filter (see ball_clear) ----
     {
