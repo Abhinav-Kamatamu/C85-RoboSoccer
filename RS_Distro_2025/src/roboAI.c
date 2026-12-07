@@ -36,7 +36,15 @@
 #include "logic/vec2.h"
 #include "logic/blobgate.h"
 #include "logic/config.h"
-static int ball_gate_on(void) { static int g = -1; if (g < 0) { const char *e = getenv("ROBOSOCCER_BALL_GATE"); g = !(e && e[0] == '0'); } return g; }
+// Ball plausibility gate (blobgate.h) is on unless ROBOSOCCER_BALL_GATE=0
+static int ball_gate_on(void) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *env = getenv("ROBOSOCCER_BALL_GATE");
+        enabled = !(env && env[0] == '0');
+    }
+    return enabled;
+}
 extern int sx;              // Get access to the image size from the imageCapture module
 extern int sy;
 extern int botCol;
@@ -214,8 +222,12 @@ struct blob *id_coloured_blob2(struct RoboAI *ai, struct blob *blobs, int col)
  double maxgray;
  int grayness;
  int i;
- extern double Mhues[4];                       // imageCapture.c: the CURRENT reference hues. 2026-12-04: this function used to read colours.dat once into a static copy,
- double Mh[4]; double mx0,my0,mx1,my1,mx2,my2; // so recalibrating ('c') in a running session left blob IDENTIFICATION on the OLD hues while the image pipeline used the new ones.
+ // imageCapture.c: the CURRENT reference hues. 2026-12-04: this function used to read colours.dat once
+ // into a static copy, so recalibrating ('c') in a running session left blob IDENTIFICATION on the OLD
+ // hues while the image pipeline used the new ones.
+ extern double Mhues[4];
+ double Mh[4];
+ double mx0,my0,mx1,my1,mx2,my2;
  FILE *f=NULL; (void)f;
  for (i=0;i<4;i++) Mh[i]=Mhues[i];
  if (Mh[0]!=-1)
@@ -257,8 +269,10 @@ struct blob *id_coloured_blob2(struct RoboAI *ai, struct blob *blobs, int col)
  // from there, the dot product decreases as the colour vectors start to point in different
  // directions. Two colours that are opposite will result in a dot product of -1.
  
- // Normalise the size term by the largest blob OF THIS COLOUR, not by the largest blob in the frame. (2026-12-05: with a pale ball - saturation 0.36, so S^2 = 0.13 - and one big dark-blue
- // shadow blob in the same frame, size/maxsize fell low enough that fit stayed under the 0.025 floor and the ball was never reported, although its blob was clearly classified.)
+ // Normalise the size term by the largest blob OF THIS COLOUR, not by the largest blob in the frame.
+ // (2026-12-05: with a pale ball - saturation 0.36, so S^2 = 0.13 - and one big dark-blue shadow blob in
+ // the same frame, size/maxsize fell low enough that fit stayed under the 0.025 floor and the ball was
+ // never reported, although its blob was clearly classified.)
  p=blobs;
  while (p!=NULL)
  { 
@@ -266,8 +280,19 @@ struct blob *id_coloured_blob2(struct RoboAI *ai, struct blob *blobs, int col)
   if (dpp>mincos&&p->size>maxsize) maxsize=p->size;
   p=p->next;
  }
- static int blob_dbg=-1; if (blob_dbg<0) { const char *e=getenv("ROBOSOCCER_BLOB_DEBUG"); blob_dbg=(e&&e[0]=='1'); }
- static double blob_dbg_t=0; int dbg_now=0; if (blob_dbg&&maintenant()-blob_dbg_t>1.0) { dbg_now=1; blob_dbg_t=maintenant(); fprintf(stderr,"[blob debug] colour %d: reference dp > %.2f, largest matching blob %.0f px\n",col,mincos,maxsize); }
+ // ROBOSOCCER_BLOB_DEBUG=1: print blob-matching details about once per second
+ static int blob_dbg=-1;
+ if (blob_dbg<0) {
+  const char *e=getenv("ROBOSOCCER_BLOB_DEBUG");
+  blob_dbg=(e&&e[0]=='1');
+ }
+ static double blob_dbg_t=0;
+ int dbg_now=0;
+ if (blob_dbg&&maintenant()-blob_dbg_t>1.0) {
+  dbg_now=1;
+  blob_dbg_t=maintenant();
+  fprintf(stderr,"[blob debug] colour %d: reference dp > %.2f, largest matching blob %.0f px\n",col,mincos,maxsize);
+ }
 
  p=blobs;
  fnd=NULL;
@@ -302,7 +327,10 @@ struct blob *id_coloured_blob2(struct RoboAI *ai, struct blob *blobs, int col)
       plausible = ball_blob_plausible((double)p->size, p->x2 - p->x1 + 1, p->y2 - p->y1 + 1, (double)sx / field_w_cm(), BALL_RADIUS_CM);
   }
   if (col!=2 && !bot_blob_bright_enough(p->V, BOT_MIN_BLOB_V)) plausible = 0;
-  if (dbg_now&&dp>0.5) fprintf(stderr,"[blob debug]   colour %d candidate: size %d bbox %dx%d at (%.0f,%.0f) hue %.0f deg dp %.3f S %.2f V %.2f RGB (%.0f,%.0f,%.0f) fit %.4f (need > %.3f) gray %d plausible %d\n",col,(int)p->size,p->x2-p->x1+1,p->y2-p->y1+1,p->cx,p->cy,p->H*57.2958,dp,p->S,p->V,p->R,p->G,p->B,fit,maxfit,grayness,plausible);
+  if (dbg_now&&dp>0.5) {
+   fprintf(stderr,"[blob debug]   colour %d candidate: size %d bbox %dx%d at (%.0f,%.0f) hue %.0f deg dp %.3f S %.2f V %.2f RGB (%.0f,%.0f,%.0f) fit %.4f (need > %.3f) gray %d plausible %d\n",
+           col,(int)p->size,p->x2-p->x1+1,p->y2-p->y1+1,p->cx,p->cy,p->H*57.2958,dp,p->S,p->V,p->R,p->G,p->B,fit,maxfit,grayness,plausible);
+  }
   if (plausible&&fit>maxfit&&dp>mincos&&grayness==0&&(col==2||p->size>=BOT_MIN_BLOB_SIZE_PX))
   {
    fnd=p;

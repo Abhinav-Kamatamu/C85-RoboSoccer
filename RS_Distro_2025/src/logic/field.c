@@ -9,7 +9,7 @@ Field field_from_world(const World *w) {
     f.min = w->field_min; f.max = w->field_max;
     const char *e = getenv("ROBOSOCCER_PROTRUSION_CM");
     f.depth = (e && atof(e) >= 0) ? atof(e) : PROTRUSION_DEPTH_CM;
-    f.goal_hw = 0.5 * w->goal_width_cm;
+    f.goal_half_width = 0.5 * w->goal_width_cm;
     f.mid_y = 0.5 * (f.min.y + f.max.y);
     f.own_at_low_x = (w->own_goal.x < 0.5 * (f.min.x + f.max.x));
     return f;
@@ -28,7 +28,7 @@ int field_robot_ok(const Field *f, Vec2 p, double margin) {
 }
 
 int field_in_protrusion(const Field *f, Vec2 p) {
-    if (fabs(p.y - f->mid_y) > f->goal_hw) return 0;
+    if (fabs(p.y - f->mid_y) > f->goal_half_width) return 0;
     return p.x < f->min.x + f->depth || p.x > f->max.x - f->depth;
 }
 
@@ -39,7 +39,7 @@ int field_ball_in_play(const Field *f, Vec2 p, double r) {
 
 int field_ball_scored(const Field *f, Vec2 p, int ours) {
     int low = ours ? f->own_at_low_x : !f->own_at_low_x;
-    if (fabs(p.y - f->mid_y) > f->goal_hw) return 0;
+    if (fabs(p.y - f->mid_y) > f->goal_half_width) return 0;
     return low ? p.x <= f->min.x : p.x >= f->max.x;
 }
 

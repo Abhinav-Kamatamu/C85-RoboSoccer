@@ -43,6 +43,9 @@ int drive_get_regulated_speed(void) {
     return g_use_regulated_speed;
 }
 
+// Kinds of blocking read request (BTCommand.read_pending)
+enum { READ_WHEEL_COUNTS = 1, READ_BATTERY = 2, READ_PORT_COUNT = 3 };
+
 // Omg, is this... B09?????
 typedef struct {
     pthread_mutex_t lock;
@@ -92,13 +95,13 @@ typedef struct {
     int gyro_angle;
     int gyro_rate;
     // Tacho-count / battery read request (same request/response pattern as the gyro).
-    int rd_pending;    // 1 = wheel counts, 2 = battery voltage, 3 = one port's count (rd_port)
-    int rd_port;
-    int rd_done;
-    int rd_ok;
-    int rd_a, rd_b;
-    double rd_volts;
-    double rd_ms;
+    int read_pending;    // a ReadKind (0 = none)
+    int read_port;
+    int read_done;
+    int read_ok;
+    int read_count_a, read_count_b;
+    double read_volts;
+    double read_ms;
 } BTCommand;
 
 static BTCommand g_cmd = {
@@ -131,30 +134,56 @@ void drive_get_bt_stats(unsigned *calls, unsigned *overwritten, double *avg_ms, 
     pthread_mutex_unlock(&g_cmd.lock);
 }
 
-// ---- piggybacked sensor reads (2026-12-04) --------------------------------------------------------------------------------------------------
-// ROBO_SENSE=1: every OPEN-LOOP drive command goes out as ONE telegram that also returns both wheel tacho counts (and the EV3 gyro when
-// ROBO_SENSE_GYRO=<sensor port index> is set): no extra blocking round trip. The newest reading is published with its send/receive times (mid-point =
-// when the brick sampled), and every reading is appended to <log dir>/sensors.csv. If the combined call fails it falls back to the plain BT_turn for that command
-// and, after 5 failures in a row, switches itself off (a stop is never combined with a read).
-static int g_sense_on = -1, g_sense_gyro = -1, g_sense_fail = 0;
-static FILE *g_sense_f = NULL;
+// ---- piggybacked sensor reads (2026-12-04) ----
+// ROBO_SENSE=1: every OPEN-LOOP drive command goes out as ONE telegram that
+// also returns both wheel tacho counts (and the EV3 gyro when
+// ROBO_SENSE_GYRO=<sensor port index> is set): no extra blocking round trip.
+// The newest reading is published with its send/receive times (mid-point =
+// when the brick sampled), and every reading is appended to
+// <log dir>/sensors.csv. If the combined call fails it falls back to the plain
+// BT_turn for that command and, after 5 failures in a row, switches itself off
+// (a stop is never combined with a read).
+static int g_sense_on = -1, g_sense_gyro_port = -1, g_sense_fail_streak = 0;
+static FILE *g_sense_file = NULL;
 static DriveSensors g_sense_last;
-static int mask_to_portno(int m) { int n = 0; while (m > 1) { m >>= 1; n++; } return n; }
+
+// Motor bit mask (MOTOR_A = 1, MOTOR_B = 2, ...) -> port number (0, 1, ...)
+static int mask_to_port_number(int mask) {
+    int port = 0;
+    while (mask > 1) {
+        mask >>= 1;
+        port++;
+    }
+    return port;
+}
+
 int drive_get_sensors(DriveSensors *out) {
     pthread_mutex_lock(&g_cmd.lock);
     *out = g_sense_last;
     pthread_mutex_unlock(&g_cmd.lock);
     return out->valid;
 }
+
 static void sense_init_once(void) {
     if (g_sense_on >= 0) return;
-    const char *e = getenv("ROBO_SENSE"); g_sense_on = (e && e[0] == '1');
-    const char *g = getenv("ROBO_SENSE_GYRO"); if (g && g[0]) g_sense_gyro = (strcmp(g, "on") == 0) ? (int)GYRO_PORT : atoi(g);   // "on" = the project gyro port (roboAI.h GYRO_PORT = PORT_3 = index 2)
+
+    const char *sense_env = getenv("ROBO_SENSE");
+    g_sense_on = (sense_env && sense_env[0] == '1');
+
+    // "on" = the project gyro port (roboAI.h GYRO_PORT = PORT_3 = index 2)
+    const char *gyro_env = getenv("ROBO_SENSE_GYRO");
+    if (gyro_env && gyro_env[0]) g_sense_gyro_port = (strcmp(gyro_env, "on") == 0) ? (int)GYRO_PORT : atoi(gyro_env);
+
     if (g_sense_on) {
-        const char *dir = log_dir_get(); char fn[400]; snprintf(fn, sizeof fn, "%s/sensors.csv", (dir && dir[0]) ? dir : ".");
-        g_sense_f = fopen(fn, "w");
-        if (g_sense_f) { fprintf(g_sense_f, "seq,t_send,t_recv,count_l,count_r,gyro_angle_raw,gyro_rate_raw,cmd_l,cmd_r\n"); fflush(g_sense_f); }
-        fprintf(stderr, "[sense] piggybacked encoder%s reads ON -> %s\n", g_sense_gyro >= 0 ? "+gyro" : "", fn);
+        const char *dir = log_dir_get();
+        char filename[400];
+        snprintf(filename, sizeof filename, "%s/sensors.csv", (dir && dir[0]) ? dir : ".");
+        g_sense_file = fopen(filename, "w");
+        if (g_sense_file) {
+            fprintf(g_sense_file, "seq,t_send,t_recv,count_l,count_r,gyro_angle_raw,gyro_rate_raw,cmd_l,cmd_r\n");
+            fflush(g_sense_file);
+        }
+        fprintf(stderr, "[sense] piggybacked encoder%s reads ON -> %s\n", g_sense_gyro_port >= 0 ? "+gyro" : "", filename);
     }
 }
 
@@ -165,7 +194,7 @@ void *bt_thread_fn(void *arg) {
     (void)arg;
     while (1) {
         pthread_mutex_lock(&g_cmd.lock);
-        while (!g_cmd.have_cmd && !g_cmd.aux_pending && !g_cmd.gyro_pending && !g_cmd.rd_pending)
+        while (!g_cmd.have_cmd && !g_cmd.aux_pending && !g_cmd.gyro_pending && !g_cmd.read_pending)
             pthread_cond_wait(&g_cmd.cond, &g_cmd.lock);
         int do_drive = g_cmd.have_cmd;
         int is_stop = g_cmd.is_stop;
@@ -178,9 +207,9 @@ void *bt_thread_fn(void *arg) {
         int do_gyro = g_cmd.gyro_pending;
         char gyro_port = g_cmd.gyro_port;
         int gyro_reset = g_cmd.gyro_reset;
-        int do_rd = g_cmd.rd_pending;
-        int rd_port_l = g_cmd.rd_port;
-        g_cmd.rd_pending = 0;
+        int do_read = g_cmd.read_pending;
+        int read_port = g_cmd.read_port;
+        g_cmd.read_pending = 0;
         g_cmd.have_cmd = 0;
         g_cmd.aux_pending = 0;
         g_cmd.gyro_pending = 0;
@@ -198,22 +227,43 @@ void *bt_thread_fn(void *arg) {
                 BT_turn_speed(LEFT_MOTOR, lp, RIGHT_MOTOR, rp);
             else {
                 sense_init_once();
-                int done = 0;
+                int sent = 0;
                 if (g_sense_on) {
-                    int cl = 0, cr = 0, ga = 0, gr = 0; double ts = maintenant();
-                    int rc = BT_turn_read(LEFT_MOTOR, lp, RIGHT_MOTOR, rp, mask_to_portno(LEFT_MOTOR), mask_to_portno(RIGHT_MOTOR), g_sense_gyro, &cl, &cr, &ga, &gr);
-                    double tr = maintenant();
+                    int count_l = 0, count_r = 0, gyro_angle_raw = 0, gyro_rate_raw = 0;
+                    double t_send = maintenant();
+                    int rc = BT_turn_read(LEFT_MOTOR, lp, RIGHT_MOTOR, rp,
+                                          mask_to_port_number(LEFT_MOTOR), mask_to_port_number(RIGHT_MOTOR),
+                                          g_sense_gyro_port, &count_l, &count_r, &gyro_angle_raw, &gyro_rate_raw);
+                    double t_recv = maintenant();
                     if (rc == 0) {
-                        done = 1; g_sense_fail = 0;
+                        sent = 1;
+                        g_sense_fail_streak = 0;
+
                         pthread_mutex_lock(&g_cmd.lock);
-                        g_sense_last.seq++; g_sense_last.t_send = ts; g_sense_last.t_recv = tr; g_sense_last.count_l = cl; g_sense_last.count_r = cr;
-                        g_sense_last.gyro_angle_raw = ga; g_sense_last.gyro_rate_raw = gr; g_sense_last.has_gyro = g_sense_gyro >= 0; g_sense_last.valid = 1;
-                        unsigned sq = g_sense_last.seq;
+                        g_sense_last.seq++;
+                        g_sense_last.t_send = t_send;
+                        g_sense_last.t_recv = t_recv;
+                        g_sense_last.count_l = count_l;
+                        g_sense_last.count_r = count_r;
+                        g_sense_last.gyro_angle_raw = gyro_angle_raw;
+                        g_sense_last.gyro_rate_raw = gyro_rate_raw;
+                        g_sense_last.has_gyro = g_sense_gyro_port >= 0;
+                        g_sense_last.valid = 1;
+                        unsigned seq = g_sense_last.seq;
                         pthread_mutex_unlock(&g_cmd.lock);
-                        if (g_sense_f) { fprintf(g_sense_f, "%u,%.4f,%.4f,%d,%d,%d,%d,%d,%d\n", sq, ts, tr, cl, cr, ga, gr, (int)lp, (int)rp); fflush(g_sense_f); }
-                    } else if (++g_sense_fail >= 5) { g_sense_on = 0; fprintf(stderr, "[sense] 5 combined reads failed in a row: switching piggyback OFF, plain BT_turn from now on\n"); }
+
+                        if (g_sense_file) {
+                            fprintf(g_sense_file, "%u,%.4f,%.4f,%d,%d,%d,%d,%d,%d\n", seq, t_send, t_recv,
+                                    count_l, count_r, gyro_angle_raw, gyro_rate_raw, (int)lp, (int)rp);
+                            fflush(g_sense_file);
+                        }
+                    } else if (++g_sense_fail_streak >= 5) {
+                        g_sense_on = 0;
+                        fprintf(stderr, "[sense] 5 combined reads failed in a row: switching piggyback OFF, plain BT_turn from now on\n");
+                    }
                 }
-                if (!done) BT_turn(LEFT_MOTOR, lp, RIGHT_MOTOR, rp);   // plain command (flag off, or the combined call failed: make sure the motors still get it)
+                // Plain command (flag off, or the combined call failed: make sure the motors still get it)
+                if (!sent) BT_turn(LEFT_MOTOR, lp, RIGHT_MOTOR, rp);
             }
         }
         if (do_aux) {
@@ -223,24 +273,27 @@ void *bt_thread_fn(void *arg) {
         int gyro_angle = 0, gyro_rate = 0, gyro_ok = 0;
         if (do_gyro)
             gyro_ok = BT_read_gyro(gyro_port, gyro_reset, &gyro_angle, &gyro_rate);
-        int rd_ok = 0, rd_a = 0, rd_b = 0;
-        double rd_volts = 0, rd_ms = 0;
-        if (do_rd) {
+        int read_ok = 0, read_count_a = 0, read_count_b = 0;
+        double read_volts = 0, read_ms = 0;
+        if (do_read) {
             double t0 = maintenant() * 1e3;
-            if (do_rd == 1)
-                rd_ok = (BT_motor_get_count_pair(MOTOR_NO_A, MOTOR_NO_D, &rd_a, &rd_b) == 0);
-            else if (do_rd == 3)
-                rd_ok = (BT_motor_get_count((char)rd_port_l, &rd_a) == 0);
+            if (do_read == READ_WHEEL_COUNTS)
+                read_ok = (BT_motor_get_count_pair(MOTOR_NO_A, MOTOR_NO_D, &read_count_a, &read_count_b) == 0);
+            else if (do_read == READ_PORT_COUNT)
+                read_ok = (BT_motor_get_count((char)read_port, &read_count_a) == 0);
             else
-                rd_ok = (BT_read_battery_voltage(&rd_volts) == 0);
-            rd_ms = maintenant() * 1e3 - t0;
+                read_ok = (BT_read_battery_voltage(&read_volts) == 0);
+            read_ms = maintenant() * 1e3 - t0;
         }
         double bt_dt = maintenant() * 1e3 - bt_t0;
         pthread_mutex_lock(&g_cmd.lock);
-        if (do_rd) {
-            g_cmd.rd_ok = rd_ok; g_cmd.rd_a = rd_a; g_cmd.rd_b = rd_b;
-            g_cmd.rd_volts = rd_volts; g_cmd.rd_ms = rd_ms;
-            g_cmd.rd_done = 1;
+        if (do_read) {
+            g_cmd.read_ok = read_ok;
+            g_cmd.read_count_a = read_count_a;
+            g_cmd.read_count_b = read_count_b;
+            g_cmd.read_volts = read_volts;
+            g_cmd.read_ms = read_ms;
+            g_cmd.read_done = 1;
             pthread_cond_broadcast(&g_gyro_done_cond);
         }
         g_bt_calls++;
@@ -314,7 +367,9 @@ double limit_power_step(double target, double last) {
 // slowly but continuously and the closed loop stops it. Minimum continuous yaw rate and the
 // coast angle after stopping are measured by the ident sequence (logic/ident.c).
 static double g_plant_scale = 1.0;
-void drive_set_plant_scale(double s) { if (s > 0.5 && s < 2.0) g_plant_scale = s; }
+void drive_set_plant_scale(double s) {
+    if (s > 0.5 && s < 2.0) g_plant_scale = s;
+}
 
 void drive_shape_power(Motion m, int use_regulated, double *pl_out, double *pr_out) {
     double translate, rotate;
@@ -415,26 +470,35 @@ void drive_set(Motion m, int use_regulated) {
 static int bt_blocking_read(int kind, int *a, int *b, double *volts, double *ms) {
     ensure_bt_thread_started();
     pthread_mutex_lock(&g_cmd.lock);
-    g_cmd.rd_pending = kind;
-    g_cmd.rd_done = 0;
+    g_cmd.read_pending = kind;
+    g_cmd.read_done = 0;
     pthread_cond_signal(&g_cmd.cond);
-    while (!g_cmd.rd_done)
+    while (!g_cmd.read_done)
         pthread_cond_wait(&g_gyro_done_cond, &g_cmd.lock);
-    int ok = g_cmd.rd_ok;
+    int ok = g_cmd.read_ok;
     if (ok) {
-        if (a) *a = g_cmd.rd_a;
-        if (b) *b = g_cmd.rd_b;
-        if (volts) *volts = g_cmd.rd_volts;
+        if (a) *a = g_cmd.read_count_a;
+        if (b) *b = g_cmd.read_count_b;
+        if (volts) *volts = g_cmd.read_volts;
     }
-    if (ms) *ms = g_cmd.rd_ms;
+    if (ms) *ms = g_cmd.read_ms;
     pthread_mutex_unlock(&g_cmd.lock);
     return ok;
 }
-int drive_bt_read_counts(int *left, int *right, double *ms) { return bt_blocking_read(1, left, right, NULL, ms); }
-int drive_bt_read_battery(double *volts, double *ms) { return bt_blocking_read(2, NULL, NULL, volts, ms); }
+
+int drive_bt_read_counts(int *left, int *right, double *ms) {
+    return bt_blocking_read(READ_WHEEL_COUNTS, left, right, NULL, ms);
+}
+
+int drive_bt_read_battery(double *volts, double *ms) {
+    return bt_blocking_read(READ_BATTERY, NULL, NULL, volts, ms);
+}
+
 int drive_bt_read_port_count(int port_no, int *count, double *ms) {
-    pthread_mutex_lock(&g_cmd.lock); g_cmd.rd_port = port_no; pthread_mutex_unlock(&g_cmd.lock);
-    return bt_blocking_read(3, count, NULL, NULL, ms);
+    pthread_mutex_lock(&g_cmd.lock);
+    g_cmd.read_port = port_no;
+    pthread_mutex_unlock(&g_cmd.lock);
+    return bt_blocking_read(READ_PORT_COUNT, count, NULL, NULL, ms);
 }
 
 // See BTCommand's gyro_pending comment: routes gyro.c's read through the
@@ -454,7 +518,10 @@ int drive_bt_read_gyro(char port, int reset, int *angle, int *rate) {
     while (!g_cmd.gyro_done)
         pthread_cond_wait(&g_gyro_done_cond, &g_cmd.lock);
     int ok = g_cmd.gyro_ok;
-    if (ok) { *angle = g_cmd.gyro_angle; *rate = g_cmd.gyro_rate; }
+    if (ok) {
+        *angle = g_cmd.gyro_angle;
+        *rate = g_cmd.gyro_rate;
+    }
     pthread_mutex_unlock(&g_cmd.lock);
     return ok;
 }
