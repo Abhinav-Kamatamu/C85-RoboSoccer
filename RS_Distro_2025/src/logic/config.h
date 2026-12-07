@@ -126,6 +126,7 @@
 #define WALL_TRAP_EW_CORNER_FRAC  0.1
 #define WALL_TRAP_EW_GOAL_FRAC    0.3
 #define WALL_TRAP_CORNER_PAD_CM   1.2
+#define WALL_TRAP_DRIVE_MAX_S     2.0
 
 // ---- roles / zones / lost ball (PLACEHOLDERS: roll friction + wall bounce come from ident run D) ----
 #define ZONE_S4_MAX               0.12   // normalised distance of the ball from our goal (0 = our end wall, 1 = their end wall)

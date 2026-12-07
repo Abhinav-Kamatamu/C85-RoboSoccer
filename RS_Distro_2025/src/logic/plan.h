@@ -40,6 +40,7 @@ typedef struct {
     Vec2 line_off;                 // unstick scoop: the robot's centre line is this vector away from the ball centre (toward the field), so the funnel catches the ball on one prong
     Vec2 carry_dir;                // unstick scoop: after contact steer along this (away from the wall, toward the goal side) while the ball rides in the funnel; (0,0) = none
     int trap_corner;
+    int trap_nudge;
     int unstick; double v_strike;  // unstick strike (ball pinned against a wall): slow glancing push that bounces the ball off the wall; v_strike = its speed (0 = normal strike speed)
     Vec2 wp[PLAN_MAX_WP]; int nwp; // path from self (excluded) to strike_pos (included)
     Vec2 aim_point;                // mouth-line point the ball is aimed at (before reflection for banks: the REAL target)

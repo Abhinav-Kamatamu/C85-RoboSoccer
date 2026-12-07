@@ -542,6 +542,7 @@ int plan_shot(const PlanIn *in, Plan *out) {
             n_cand++;
             consider(in, PLAN_WALL_TRAP, 0, u, rest, rest, &seg, 1, 0.0, obs, nobs, out, &n_feasible, NULL);
             if (out->kind == PLAN_WALL_TRAP) {
+                out->trap_nudge = (dist_west < dist_east) != f->own_at_low_x;
                 out->n_cand = n_cand;
                 out->n_feasible = n_feasible;
                 return 1;

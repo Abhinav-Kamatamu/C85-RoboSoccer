@@ -923,6 +923,16 @@ static void pivot_pose(Vec2 p, double heading, double s, double angle, Vec2 *pos
     *heading_out = heading + a;
 }
 
+// Ball sitting in our funnel
+static int ball_with_us(const BallMem *mem, const World *w, Vec2 self, double psi) {
+    if (!w->ball.valid) return mem->state == BALL_UNDER_US;
+    double dx = w->ball.pos.x - self.x, dy = w->ball.pos.y - self.y;
+    double fwd = dx * cos(psi) + dy * sin(psi), lat = fabs(-dx * sin(psi) + dy * cos(psi));
+    double back = BOT_COMB_FRONT_CM, tip = BOT_FRONT_TIP_CM + BALL_RADIUS_CM;
+    if (fwd < back || fwd > tip) return 0;
+    return lat <= 2.85 + (0.5 * BOT_FULL_WIDTH_CM - 2.85) * (fwd - back) / (tip - back);
+}
+
 // Angle (0..2pi) still to turn from psi to target when turning in direction s
 static double turn_left(double target, double psi, double s) {
     double r = fmod(s * (target - psi), 2.0 * M_PI);
@@ -932,8 +942,17 @@ static double turn_left(double target, double psi, double s) {
 // Heading the wall trap should pivot to (and the direction *sign to turn), with the ball pinned against
 // the wall in the funnel. *mid: the ball is in the middle part of a long wall; *flick: the target is a
 // 45 deg "flick" toward their goal (+1 / -1) rather than a heading along the wall (0).
-static double trap_heading(const Field *f, const World *w, Vec2 self, double psi, Vec2 ball, Vec2 u, int corner,
+static double trap_heading(const Field *f, const World *w, Vec2 self, double psi, Vec2 ball, Vec2 u, int corner, int nudge,
                            double *sign, int *mid, int *flick) {
+    if (nudge) {
+        // Nudge into their goal
+        Vec2 goal = field_goal_mouth_centre(f, 0);
+        double inner = ball.y >= f->mid_y ? -M_PI / 2 : M_PI / 2, s = wrap(inner - psi) >= 0 ? 1.0 : -1.0;
+        *mid = 0;
+        *flick = (int)s;
+        *sign = s;
+        return atan2(goal.y - self.y, goal.x - self.x) + s * M_PI / 4;
+    }
     if (corner) {
         double side = fabs(u.x) > 0.5 ? (ball.y >= f->mid_y ? M_PI / 2 : -M_PI / 2) : (ball.x >= 0.5 * (f->min.x + f->max.x) ? 0.0 : M_PI);
         *mid = 0;
@@ -1362,7 +1381,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         if (defence_owns) {
             // motion already set by the FSM
         } else if ((role == ROLE_ATTACK || role == ROLE_CONTEST || role == ROLE_CLEAR
-             || (b->plan.kind == PLAN_WALL_TRAP && b->phase == PH_STRIKE && b->trap_stage == 1))
+             || (b->plan.kind == PLAN_WALL_TRAP && b->phase == PH_STRIKE && b->trap_stage >= 1))
             && b->have_plan && b->plan.kind != PLAN_NONE) {
             Plan *plan = &b->plan;
             int arrived;
@@ -1565,7 +1584,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                             b->trap_t = now;
                             b->trap_turn_t = now;
                             b->trap_last_psi = psi;
-                            b->trap_target = trap_heading(&f, w, self, psi, ball, plan->push_dir, plan->trap_corner, &b->trap_sign, &b->trap_mid, &b->trap_flick);
+                            b->trap_target = trap_heading(&f, w, self, psi, ball, plan->push_dir, plan->trap_corner, plan->trap_nudge, &b->trap_sign, &b->trap_mid, &b->trap_flick);
                         } else {
                             Vec2 u = plan->push_dir;
                             Vec2 line_point = {ball.x + plan->line_off.x, ball.y + plan->line_off.y};
@@ -1582,6 +1601,25 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                             break;
                         }
                     }
+                    if (b->trap_stage == 2) {
+                        // Full power into their goal
+                        Vec2 goal = field_goal_mouth_centre(&f, 0);
+                        double goal_dist = dist(self, goal);
+                        if (goal_dist < b->trap_progress_dist - WALL_TRAP_STALL_CM) {
+                            b->trap_progress_dist = goal_dist;
+                            b->trap_progress_t = now;
+                        }
+                        if (!ball_with_us(&b->ball_mem, w, self_meas, psi_meas) || now - b->trap_progress_t > WALL_TRAP_NOPROG_S
+                            || now - b->trap_t > WALL_TRAP_DRIVE_MAX_S) {
+                            b->phase = PH_FOLLOW;
+                            b->phase_t = now;
+                            motion = (Motion){0, 0};
+                            break;
+                        }
+                        motion = steer_curve(self, psi, goal, WALL_TRAP_V_CMPS, CTRL_CURVE_PIVOT_RAD);
+                        info.target = goal;
+                        break;
+                    }
                     if (b->trap_flick) {
                         Vec2 goal = field_goal_mouth_centre(&f, 0);
                         b->trap_target = atan2(goal.y - self.y, goal.x - self.x) + b->trap_flick * M_PI / 4;
@@ -1593,7 +1631,12 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                     int aimed = wrap(b->trap_target - psi) * b->trap_sign <= WALL_TRAP_AIM_TOL_RAD;
                     if (aimed || now - b->trap_turn_t > WALL_TRAP_JAM_S || now - b->trap_t > WALL_TRAP_PIVOT_MAX_S) {
                         motion = (Motion){0, 0};
-                        if (aimed && !b->trap_flick && b->trap_mid && cos(psi) * (field_inner_x(&f, 0) - self.x) > 0) {
+                        if (aimed && plan->trap_nudge && ball_with_us(&b->ball_mem, w, self_meas, psi_meas)) {
+                            b->trap_stage = 2;
+                            b->trap_t = now;
+                            b->trap_progress_t = now;
+                            b->trap_progress_dist = dist(self, field_goal_mouth_centre(&f, 0));
+                        } else if (aimed && !b->trap_flick && b->trap_mid && cos(psi) * (field_inner_x(&f, 0) - self.x) > 0) {
                             // Pointing along the wall toward their goal: carry on as a wall push with the ball on the comb
                             plan->kind = PLAN_WALL_PUSH;
                             plan->push_dir = (Vec2){cos(psi), sin(psi)};
@@ -1894,7 +1937,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         // point ends <1.5 cm closer) is not an approach: the old strict test froze the robot 25 s in the lab
         // (log 20261205_190606)
         if (fabs(motion.v) > 1.0 && wall_ahead < wall_now - (wall_now > limit - 4.0 ? 1.5 : 0.0)
-            && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PH_STRIKE && b->trap_stage == 0)) {
+            && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PH_STRIKE && b->trap_stage != 1)) {
             // Moving closer to a wall: cap the speed by the room left (stopping needs ~0.3 s of travel) but
             // never freeze while there is room: the robot may creep at >= 12 cm/s until its axle is within
             // `limit` of the wall. (The old rule zeroed the speed whenever the 0.35 s look-ahead point entered
