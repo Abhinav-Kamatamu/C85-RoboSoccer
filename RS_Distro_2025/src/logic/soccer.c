@@ -1334,13 +1334,13 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
             motion = b->last_motion;
         } else if (trap_hold) {
             motion = (Motion){0, 0};
-        } else if (b->have_last_pose && lost_for < 8.0 && field_wall_dist(&f, b->last_pos) < 25.0) {
+        } else if (b->have_last_pose && lost_for < 3.0 && field_wall_dist(&f, b->last_pos) < 25.0) {
             // Lost near the board edge (real log: the jersey half off the rectified image at the boundary
             // = invisible for up to 20 s, and the brain just stood still). Blind recovery: creep toward
-            // the board centre (forward or reverse, whichever the last known heading says is inward)
-            // 1.2 s on / 0.8 s off until it is seen again.
-            double cycle = fmod(lost_for - 0.3, 2.0);
-            if (cycle < 1.2) {
+            // the board centre (forward or reverse, whichever the last known heading says is inward).
+            // SHORT: two 0.6 s pulses (~20 cm), then wait. It ran for 8 s (~85 cm): with someone merely standing in front of the camera the robot backed right off the board (lab 2026-12-07 21:57).
+            double cycle = fmod(lost_for - 0.3, 1.5);
+            if (cycle < 0.6) {
                 double toward_centre = cos(b->last_psi) * (0.5 * (f.min.x + f.max.x) - b->last_pos.x)
                                      + sin(b->last_psi) * (f.mid_y - b->last_pos.y);
                 motion.v = toward_centre >= 0 ? 18.0 : -18.0;
@@ -1686,8 +1686,12 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         b->guard_active = guard_owns;
         int blitz_owns = 0;
         if (blitz_mode > 0 && !defence_owns && !guard_owns && confident && (role == ROLE_ATTACK || role == ROLE_CONTEST || role == ROLE_CLEAR || (blitz_mode > 1 && role == ROLE_BLOCK))
-            && blitz_can_take(&f, ball) && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PHASE_STRIKE)) {
+            && blitz_can_take(&f, ball, b->blitz_active) && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PHASE_STRIKE)) {
             BlitzIn bin = {f, now, self, psi, b->last_motion.v, w->ball.valid, ball, w->ball.vel, w->opp.valid, w->opp.pos, w->opp.vel, swing_enabled()};
+            bin.opp_still_s = guard_on ? b->guard.opp_still_s : 0.0;
+            bin.seen_ok = w->ball.valid;
+            bin.self_seen = self_meas;
+            bin.psi_seen = psi_meas;
             if (!b->blitz_active) {
                 b->blitz.mode = 0;
                 b->blitz.stall_t0 = 0;
@@ -2232,7 +2236,9 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                 if (swing_strike && b->swing_stage == 0 && (w->ball.valid || b->ball_mem.state == BALL_VISIBLE || b->ball_mem.age < 0.3)) {
                     // Swinger shot: the ball is TOUCHING the comb (it has been pushed along) and we point along
                     // the shot: kick while still creeping forward
-                    double ball_fwd = (ball.x - self.x) * cos(psi) + (ball.y - self.y) * sin(psi);
+                    // distance ahead from what the camera saw (robot and ball from the same frame): predicting only the robot made a carried ball look ~5 cm nearer than it was
+                    double ball_fwd = w->ball.valid ? (w->ball.pos.x - self_meas.x) * cos(psi_meas) + (w->ball.pos.y - self_meas.y) * sin(psi_meas)
+                                                    : (ball.x - self.x) * cos(psi) + (ball.y - self.y) * sin(psi);
                     double ball_lat = -(ball.x - self.x) * sin(psi) + (ball.y - self.y) * cos(psi);
                     // Heading gate scaled by the shot distance: the angle that still fits the scoring slot is larger up close. env ROBO_SWING_HEAD fixes the strict value.
                     double shot_len = fmax(dist(ball, plan->aim_point), 10.0);
@@ -2285,7 +2291,10 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
                     b->in_contact = 1;
                     b->contact_t = now;
                 }
-                if (w->opp.valid && dist(self, w->opp.pos) < OPP_RADIUS_CM + BOT_RADIUS_CM - 3.0) {
+                // Only one that is IN FRONT can be rammed: with them merely beside us this aborted every strike and the robot stood still (lab 2026-12-07 20:51, parked 29 cm to the side)
+                if (w->opp.valid && dist(self, w->opp.pos) < OPP_RADIUS_CM + BOT_RADIUS_CM - 3.0
+                    && (w->opp.pos.x - self.x) * cos(psi) + (w->opp.pos.y - self.y) * sin(psi) > 6.0
+                    && fabs(-(w->opp.pos.x - self.x) * sin(psi) + (w->opp.pos.y - self.y) * cos(psi)) < 20.0) {
                     // Do not ram the opponent
                     b->phase = PHASE_FOLLOW;
                     b->phase_t = now;
@@ -2542,16 +2551,34 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         }
     }
 
-    // ---- body-overlap reflex: if we are touching the opponent's body, back away from it (never sustain a head-to-side shove) ----
+    // ---- body-overlap reflex: never sustain a head-to-side shove. Steps in only for a command that takes us CLOSER to the opponent, and slides round them; backs straight off only when really on top of
+    // them. (The old rule drove straight forwards / back for any command inside the radius: with them beside us the robot bounced on the edge for 16 s at a time, lab 2026-12-07 20:50.) ----
     if (w->opp.valid && !info.recovering && !b->defence.pushing
         && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PHASE_STRIKE)) {
         double opp_dist = dist(self, w->opp.pos);
-        if (opp_dist < OPP_RADIUS_CM + BOT_RADIUS_CM - 4.0) {
+        double reach = OPP_RADIUS_CM + BOT_RADIUS_CM - 4.0;
+        double turned = psi + motion.w * 0.3;
+        Vec2 next = {self.x + cos(turned) * motion.v * 0.3, self.y + sin(turned) * motion.v * 0.3};
+        if (opp_dist < reach && (dist(next, w->opp.pos) < opp_dist - 0.5 || opp_dist < reach - 6.0)) {
             double opp_ahead = (w->opp.pos.x - self.x) * w->self.heading.x + (w->opp.pos.y - self.y) * w->self.heading.y;
-            motion = (Motion){opp_ahead > 0 ? -22.0 : 22.0, 0};
+            if (opp_dist < reach - 6.0 || motion.v == 0) {
+                motion = (Motion){opp_ahead > 0 ? -22.0 : 22.0, 0};
+            } else {   // slide round them instead of bouncing straight off
+                double radial = atan2(self.y - w->opp.pos.y, self.x - w->opp.pos.x), travel = psi + (motion.v < 0 ? M_PI : 0.0);
+                double side = wrap(travel - radial) >= 0 ? 1.0 : -1.0;
+                motion = (Motion){(motion.v < 0 ? -1.0 : 1.0) * fmin(fabs(motion.v), 28.0), 2.5 * wrap(radial + side * 1.75 - travel)};
+            }
             info.overlap_active = 1;
             b->last_override_t = now;
         }
+    }
+
+    // NEVER BACK INTO THE BALL (all routines and reflexes; planned reverse strikes excepted): drive forward instead, turning the tail away from it
+    if (w->ball.valid && motion.v < -3.0 && !(b->have_plan && b->plan.reverse)) {
+        double rf = (w->ball.pos.x - self.x) * cos(psi) + (w->ball.pos.y - self.y) * sin(psi);
+        double rl = -(w->ball.pos.x - self.x) * sin(psi) + (w->ball.pos.y - self.y) * cos(psi);
+        if (rf < -3.0 && rf > -(BOT_REAR_CM + BALL_RADIUS_CM + 2.0 + 0.3 * fabs(motion.v)) && fabs(rl) < 13.0)
+            motion = blitz_goal_guard(&f, self, psi, 0.0, (Motion){18.0, rl > 0 ? 1.2 : -1.2});
     }
 
     // the defence gets the same never-inside-a-goal rule as blitz (the older attack routines keep their own handling: in the sim this filter cost them 2-4 s per goal). env ROBO_GOALGUARD=0

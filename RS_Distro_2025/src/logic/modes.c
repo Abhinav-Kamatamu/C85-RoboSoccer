@@ -365,6 +365,20 @@ void mode_soccer_step(struct RoboAI *ai, struct blob *blobs) {
     Vec2 zero = {0, 0};
     WORLD_LOG_FRAME(ai, botCol, AIMode, ai->st.state, &world, motion, zero, zero, zero, debug.target, 0, 0);
     perception_set_last_cmd_v(motion.v);
+    // NOT MOVING although told to: with mostly one wheel driving, the 25-power floor moved the robot in 8 % of cases (logs 2026-12-07). After 0.5 s without motion raise the floor for a moment.
+    {
+        static Vec2 ref;
+        static double ref_psi, ref_t, boost_until;
+        double psi = atan2(world.self.heading.y, world.self.heading.x);
+        int wanted = fabs(motion.v) > 0.5 || fabs(motion.w) > 0.05;
+        if (!wanted || !world.self.valid || hypot(world.self.pos.x - ref.x, world.self.pos.y - ref.y) > 1.5 || fabs(atan2(sin(psi - ref_psi), cos(psi - ref_psi))) > 0.1) {
+            ref = world.self.pos;
+            ref_psi = psi;
+            ref_t = now;
+        } else if (now - ref_t > 0.5)
+            boost_until = now + 0.4;
+        drive_set_min_power(now < boost_until ? 45.0 : 0.0);
+    }
     drive_set(motion, drive_get_regulated_speed());
 }
 

@@ -17,6 +17,7 @@
 //
 // (No stiction-pulse compensation any more - see the .c file.)
 void drive_shape_power(Motion m, int use_regulated, double *pl_out, double *pr_out);
+void drive_set_min_power(double p);      // raise the floor under the stronger wheel while the robot is not moving (MIN_MOVE_POWER otherwise)
 void drive_set_plant_scale(double s);   // the measured plant map (plantmap.h) is for ~7.2 V; s = (speed and yaw gain now) / (gain then): demands are divided by it. Set from the battery at start (modes.c)
 
 // Send a motion command. It is safe to call every frame with the same value.

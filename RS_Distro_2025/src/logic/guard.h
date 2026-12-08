@@ -31,6 +31,11 @@ typedef struct {
     double release_until;  // defence waived until then (stale stand-off)
     double t_us, t_them;   // last race estimate (for logs)
     double opp_speed_seen; // fastest we have seen them drive (cm/s)
+    Vec2 opp_ref;          // where the opponent was when it last moved
+    double opp_ref_t, opp_seen_t;
+    double opp_still_s;    // how long they have been parked (s)
+    int care;              // own-goal care rule in charge (with hysteresis)
+    double care_since, care_off_until; Vec2 care_ball;
 } Guard;
 
 typedef struct {

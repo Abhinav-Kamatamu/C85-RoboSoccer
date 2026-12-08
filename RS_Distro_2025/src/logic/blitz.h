@@ -67,6 +67,8 @@ typedef struct {
     int ball_valid; Vec2 ball; Vec2 ball_vel;
     int opp_valid; Vec2 opp; Vec2 opp_vel;
     int swinger;         // may use the swinger
+    double opp_still_s;  // how long the opponent has been parked (from the guard; 0 = unknown)
+    int seen_ok; Vec2 self_seen; double psi_seen;   // axle pose as measured (not predicted ahead): the swinger is decided on this
 } BlitzIn;
 
 void blitz_init(Blitz *z);
@@ -84,7 +86,7 @@ Motion blitz_motion_curve(double k, double peak, double turn_max, int forward);
 // Brake before any corner of the robot would cross a goal mouth line (never be inside a goal).
 Motion blitz_goal_guard(const Field *f, Vec2 self, double psi, double v_now, Motion m);
 // Can this controller handle the ball where it is? (not hard against a wall / beside a goal mouth: those stay with the wall routines)
-int blitz_can_take(const Field *f, Vec2 ball);
+int blitz_can_take(const Field *f, Vec2 ball, int holding);
 int blitz_wall_enabled(void);   // env ROBO_BLITZ_WALL=0 leaves wall balls to the older routines
 
 #endif

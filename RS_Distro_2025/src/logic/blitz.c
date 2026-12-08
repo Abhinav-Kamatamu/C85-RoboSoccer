@@ -171,6 +171,11 @@ static Motion blitz_decide(Blitz *z, const BlitzIn *in) {
     }
     double rx = ball.x - self.x, ry = ball.y - self.y;
     double bf = rx * c + ry * s, bl = -rx * s + ry * c;   // ball ahead / to the side of the axle
+    // the swinger is decided on the measured pose: `self` is predicted ahead by the command delay but the ball is not, so a carried ball looked ~5 cm nearer than it was and the arm swung at air
+    // how far ahead of the axle (as SEEN) the ball may be for a swing. 11.1 never fired (lab 21:37: the aimed, centred ball is seen at 12.5 cm or more). env ROBO_SWING_REACH to adjust
+    static double reach = 0;
+    if (reach <= 0) reach = getenv("ROBO_SWING_REACH") ? atof(getenv("ROBO_SWING_REACH")) : 13.5;
+    double kick_f = in->seen_ok ? (in->ball.x - in->self_seen.x) * cos(in->psi_seen) + (in->ball.y - in->self_seen.y) * sin(in->psi_seen) : bf;
     int holding = bf > 5.0 && bf < TIP_F + 1.0 && fabs(bl) < 5.5;
     if (z->mode == 2 && bf > 4.0 && bf < TIP_F + 5.0 && fabs(bl) < 7.5) holding = 1;   // hysteresis: it bounces in the funnel
 
@@ -221,7 +226,7 @@ static Motion blitz_decide(Blitz *z, const BlitzIn *in) {
         // 2) lined up within range: swing
         // against an opponent a lane may be gone in a moment: shoot from farther when it is open
         double range = in->opp_valid ? fmax(p->kick_range, 95.0) : p->kick_range;
-        if (!blocked && in->swinger && p->kick_range > 0 && fabs(err) < tol && ball_to_goal < range && bf < AXLE_TO_BALL_AT_COMB + 1.6 && fabs(bl) < 3.0 && now - z->last_kick_t > 1.0) {
+        if (!blocked && in->swinger && p->kick_range > 0 && fabs(err) < tol && ball_to_goal < range && kick_f < reach && fabs(bl) < 3.0 && now - z->last_kick_t > 1.0) {
             z->kick = 1;
             z->last_kick_t = now;
         }
@@ -238,7 +243,7 @@ static Motion blitz_decide(Blitz *z, const BlitzIn *in) {
         if (nose_gap < 1.0 && fabs(ball.y - f->mid_y) < f->goal_half_width) v = 0;   // never enter the protrusion
         // right at their goal: kick if roughly pointing in, otherwise turn on the spot with the ball (legal) - do not back off and leave it
         if (nose_gap < 5.0 && fabs(ball.y - f->mid_y) < f->goal_half_width && ball_to_goal < 30.0) {
-            if (fabs(err) < fmax(tol, 0.30) && bf < AXLE_TO_BALL_AT_COMB + 2.1 && in->swinger && now - z->last_kick_t > 1.0) {
+            if (fabs(err) < fmax(tol, 0.30) && kick_f < reach + 0.5 && in->swinger && now - z->last_kick_t > 1.0) {
                 z->kick = 1;
                 z->last_kick_t = now;
                 return (Motion){0, 0};
@@ -264,7 +269,10 @@ static Motion blitz_decide(Blitz *z, const BlitzIn *in) {
     double lat = (self.x - lead.x) * n.x + (self.y - lead.y) * n.y;
 
     // Opponent right at the ball: do not take a long way round, get to the ball and secure it
-    int contested = in->opp_valid && dist(in->opp, lead) < 34.0 && dist(self, lead) < dist(in->opp, lead) + 40.0;
+    // A PARKED opponent is an obstacle, not a rival: if the spot behind the ball is free of them, make the normal approach and drive round them
+    int parked = in->opp_valid && in->opp_still_s > 2.0;
+    int contested = in->opp_valid && dist(in->opp, lead) < 34.0 && dist(self, lead) < dist(in->opp, lead) + 40.0
+                    && !(parked && dist(in->opp, (Vec2){lead.x - u.x * 28.0, lead.y - u.y * 28.0}) > 24.0);
 
     double away = (in->ball_vel.x - in->v * c) * c + (in->ball_vel.y - in->v * s) * s;   // ball running ahead of us (cm/s)
     // the teeth only admit a ball within ~2 cm of centre: if one is about to be hit by a tooth, back off briefly and come again
@@ -290,7 +298,7 @@ static Motion blitz_decide(Blitz *z, const BlitzIn *in) {
             int square = fabs(herr) < (z->mouth_go ? 0.40 : 0.22) && fabs(side_y) < (z->mouth_go || ahead_x > 24.0 ? 6.0 : 3.5) && ahead_x > 7.0;   // from far back 6 cm can still be steered out (it must match the "there" test below, else it turns on the spot for ever)
             z->mouth_go = square;
             if (square) {   // straight in, gently; kick as soon as the ball is in the pocket
-                if (bf < AXLE_TO_BALL_AT_COMB + 2.1 && fabs(bl) < 4.0 && in->swinger && now - z->last_kick_t > 1.0) { z->kick = 1; z->last_kick_t = now; }
+                if (kick_f < reach + 0.5 && fabs(bl) < 4.0 && in->swinger && now - z->last_kick_t > 1.0) { z->kick = 1; z->last_kick_t = now; }
                 double st = clamp(0.8 * herr + 0.02 * side_y * toward, -0.12, 0.12);
                 z->mode = 0;
                 return blitz_motion_from(0.45, st);
@@ -307,14 +315,17 @@ static Motion blitz_decide(Blitz *z, const BlitzIn *in) {
         z->mouth_go = 0;
     }
 
+    // is the ball where our back end would sweep? then no reversing
+    int tail_hit = bf < -2.0 && bf > -(BOT_REAR_CM + 12.0) && fabs(bl) < 15.0;
+
     // REVERSE ROUND: the spot behind the ball is behind US and we already face roughly the shot way. Backing there is far quicker than turning round twice.
     {
         double back = AXLE_TO_BALL_AT_COMB + p->rev_run;
         Vec2 stage = {clamp(lead.x - u.x * back, f->min.x + f->depth + 18.0, f->max.x - f->depth - 18.0), clamp(lead.y - u.y * back, f->min.y + 17.0, f->max.y - 17.0)};
         double off = fabs(wrap(atan2(stage.y - self.y, stage.x - self.x) - psi));
         int not_behind_yet = along > -back + 8.0 && dist(self, stage) > 14.0;
-        int enter = !contested && not_behind_yet && off > p->rev_deg * M_PI / 180.0 && cos(wrap(psi - a)) > 0.0 && dist(self, stage) > 25.0;
-        int stay = !contested && z->mode == 8 && not_behind_yet && off > 1.5 && now - z->mode_t < 4.0;
+        int enter = !contested && !tail_hit && not_behind_yet && off > p->rev_deg * M_PI / 180.0 && cos(wrap(psi - a)) > 0.0 && dist(self, stage) > 25.0;
+        int stay = !contested && !tail_hit && z->mode == 8 && not_behind_yet && off > 1.5 && now - z->mode_t < 4.0;
         if (enter || stay) {
             Vec2 to = stage;
             double dx = stage.x - self.x, dy = stage.y - self.y, L2 = dx * dx + dy * dy;
@@ -363,6 +374,19 @@ static Motion blitz_decide(Blitz *z, const BlitzIn *in) {
         target = (Vec2){lead.x - u.x * 3.0, lead.y - u.y * 3.0};
         double los_b = atan2(lead.y - self.y, lead.x - self.x);
         target_psi = los_b + 0.35 * wrap(a - los_b);
+    }
+    if (parked && !contested) {   // their body is on our way to the target: pass beside it
+        double sx = target.x - self.x, sy = target.y - self.y, L2 = sx * sx + sy * sy;
+        double t = L2 > 1.0 ? clamp(((in->opp.x - self.x) * sx + (in->opp.y - self.y) * sy) / L2, 0.0, 1.0) : 0.0;
+        Vec2 close = {self.x + t * sx, self.y + t * sy};
+        if (t > 0.05 && t < 0.95 && dist(close, in->opp) < 25.0) {
+            double nx = -sy / sqrt(L2), ny = sx / sqrt(L2);
+            double side = (close.x - in->opp.x) * nx + (close.y - in->opp.y) * ny >= 0 ? 1.0 : -1.0;
+            Vec2 beside = {in->opp.x + side * nx * 30.0, in->opp.y + side * ny * 30.0};
+            if (!inside(f, beside, 12.0)) beside = (Vec2){in->opp.x - side * nx * 30.0, in->opp.y - side * ny * 30.0};
+            target = (Vec2){clamp(beside.x, f->min.x + f->depth + 13.0, f->max.x - f->depth - 13.0), clamp(beside.y, f->min.y + 12.0, f->max.y - 12.0)};
+            target_psi = atan2(target.y - self.y, target.x - self.x);
+        }
     }
     if (z->mode != round_mode) {
         z->mode = round_mode;
@@ -424,7 +448,7 @@ static int goal_roll(const Field *f, Vec2 p, double a, double v_now, Motion m, d
 Motion blitz_goal_guard(const Field *f, Vec2 self, double psi, double v_now, Motion m) {
     int now_in = corner_in_goal(f, self, psi, 0.5);
     if (now_in) return blitz_motion_from(now_in > 0 ? -0.45 : 0.45, 0.0);
-    int hit = goal_roll(f, self, psi, v_now, m, 0.0);
+    int hit = goal_roll(f, self, psi, v_now, m, fmax(0.0, 0.15 * (fabs(v_now) - 15.0)));   // fast: stop short of the line, the delay and coasting carried the nose 5-10 cm in
     if (!hit) return m;
     // CREEP before braking: the same curve more slowly may well be legal, kept 2 cm short of the line. Braking outright meant a ball just in front of the mouth, beside the slot, was never reached
     // (lab 2026-12-07: the robot looped on one for 2 minutes)
@@ -434,6 +458,11 @@ Motion blitz_goal_guard(const Field *f, Vec2 self, double psi, double v_now, Mot
     }
     double v = fabs(m.v) > fabs(v_now) ? m.v : v_now;
     if (hit <= 2) return blitz_motion_from(v > 0 ? -0.35 : 0.35, 0.0);
+    if (fabs(v_now) > 8.0) return (Motion){0, 0};   // brake first
+    // Standing and the wanted command is not allowed: do NOT just stand (it was refused again every frame: lab 2026-12-07 21:22, 24 s). Drive straight, whichever way leads off the nearer goal line.
+    double away = self.x < 0.5 * (f->min.x + f->max.x) ? 1.0 : -1.0;
+    Motion off = blitz_motion_from(cos(psi) * away >= 0 ? 0.4 : -0.4, 0.0);
+    if (!goal_roll(f, self, psi, 0.0, off, 0.0)) return off;
     return (Motion){0, 0};
 }
 
@@ -505,12 +534,15 @@ int blitz_wall_enabled(void) {
     return on;
 }
 
-int blitz_can_take(const Field *f, Vec2 ball) {
+// Without blitz's own wall move, balls against a wall go to the older routines (the teammates' wall trap). `holding` = blitz has the ball now: 2 cm of hysteresis so a ball on the boundary does
+// not make the two swap many times a second (lab 2026-12-07 20:51: they did, for 16 s, on a ball in front of their goal).
+int blitz_can_take(const Field *f, Vec2 ball, int holding) {
     if (blitz_wall_enabled()) return 1;
     double side = fmin(ball.y - f->min.y, f->max.y - ball.y);
     double end = fmin(ball.x - (f->min.x + f->depth), (f->max.x - f->depth) - ball.x);
-    if (side < 9.0) return 0;
-    if (end < 13.0 && fabs(ball.y - f->mid_y) > 9.0) return 0;
+    double give = holding ? 2.0 : 0.0;
+    if (side < 10.0 - give) return 0;
+    if (end < 13.0 - give && fabs(ball.y - f->mid_y) > 10.0 - give) return 0;
     return 1;
 }
 

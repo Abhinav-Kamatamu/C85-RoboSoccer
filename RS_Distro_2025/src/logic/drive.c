@@ -340,8 +340,12 @@ void ensure_bt_thread_started(void) {
 // translate/rotate ratio and both signs - only pulls the pair up to
 // where its larger-magnitude wheel reaches the floor, never flips or
 // disproportionately inflates either component.
+static double g_min_power = MIN_MOVE_POWER;
+void drive_set_min_power(double p) {
+    g_min_power = p > MIN_MOVE_POWER ? p : MIN_MOVE_POWER;
+}
 void apply_min_power_pair(double *pl, double *pr) {
-    double min_move_power = MIN_MOVE_POWER;
+    double min_move_power = g_min_power;
     double mag = fmax(fabs(*pl), fabs(*pr));
     if (mag > 1e-9 && mag < min_move_power) {
         double scale = min_move_power / mag;

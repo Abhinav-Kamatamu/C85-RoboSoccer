@@ -58,7 +58,7 @@ static Motion go_to(Guard *g, const GuardIn *in, Vec2 target, double peak, doubl
     else if (fabs(ef) < fabs(er) - 0.4) g->gear = 1;
     double e = g->gear > 0 ? ef : er;
     double k = 2.2 * sin(clamp(e, -1.57, 1.57)) / fmax(r, 14.0);
-    double p = peak * clamp((r - hold_cm * 0.5) / 28.0, 0.3, 1.0);
+    double p = peak * clamp((r - hold_cm * 0.5) / 28.0, g->care ? 0.6 : 0.3, 1.0);   // going round for the own-goal rule is not a precision move: do not crawl
     if (fabs(e) > 1.2) return blitz_motion_from(g->gear * 0.15, e > 0 ? 0.45 : -0.45);
     Motion m = blitz_motion_curve(g->gear * k, p, 0.5, g->gear > 0);
     if (g->gear < 0) m.w = -m.w;   // curve helper mirrors speed only: keep the turn sense toward the target
@@ -78,6 +78,16 @@ int guard_step(Guard *g, const GuardIn *in, Motion *out, Vec2 *target) {
     if (in_ours && !g->ball_in_ours) g->conceded++;
     g->ball_in_ours = in_ours;
     double opp_v = hypot(in->opp_vel.x, in->opp_vel.y);
+    // PARKED OPPONENT: how long since they moved more than 5 cm (a new sighting after 1 s unseen starts over)
+    if (in->opp_valid) {
+        if (g->opp_ref_t <= 0 || now - g->opp_seen_t > 1.0 || dist(in->opp, g->opp_ref) > 5.0) {
+            g->opp_ref = in->opp;
+            g->opp_ref_t = now;
+        }
+        g->opp_seen_t = now;
+        g->opp_still_s = now - g->opp_ref_t;
+    } else if (now - g->opp_seen_t > 1.0)
+        g->opp_still_s = 0;
     if (in->opp_valid) {
         if (opp_v < 130.0 && opp_v > g->opp_speed_seen) g->opp_speed_seen = fmin(100.0, g->opp_speed_seen + 0.3 * (opp_v - g->opp_speed_seen));
         double hl = hypot(in->opp_heading.x, in->opp_heading.y);
@@ -146,10 +156,26 @@ int guard_step(Guard *g, const GuardIn *in, Motion *out, Vec2 *target) {
     if (running && !we_hold && t_us > 0.3) defend = 1;
     // never keep defending a loose ball we can clearly get
     if (!they_hold && !running && t_us < t_them - 0.25) defend = 0;
+    // a parked robot is not attacking: stop waiting for it. Longer near our goal, where they may only be lining up a shot. The own-goal care rule below still applies.
+    if (!running && g->opp_still_s > tune(zone >= 3 ? "GUARD_STALL_NEAR_S" : "GUARD_STALL_S", zone >= 3 ? 5.0 : 2.0)) defend = 0;
+    // OWN-GOAL CARE: ball near our goal and we are not goal-side of it. With a parked opponent, HYSTERESIS: takes over below 6 cm goal-side, lets go only at 9. With one threshold the robot sat right on it and defence (reversing)
+    // and attack (driving on) swapped every few frames, cancelling out, for 40 s (lab 2026-12-07 21:38). With a PARKED opponent, if it has not moved the ball or let go for 5 s, the attack gets 3 s.
     {
         double care = tune("GUARD_CARE_CM", GUARD_CARE_CM);
         double gx = goal.x - ball.x, gy = goal.y - ball.y, gl = fmax(hypot(gx, gy), 1.0);
-        if (care > 0 && ball_goal < care && ((in->self.x - ball.x) * gx + (in->self.y - ball.y) * gy) / gl < 6.0 && !we_hold) defend = 1;
+        double along = ((in->self.x - ball.x) * gx + (in->self.y - ball.y) * gy) / gl;
+        int parked = g->opp_still_s > 2.0;   // both safeguards only in a stand-off: against a live opponent they conceded more (sim)
+        int held = g->care && parked;
+        int want = care > 0 && !we_hold && ball_goal < care + (held ? 5.0 : 0.0) && along < (held ? 9.0 : 6.0) && !(parked && now < g->care_off_until);
+        if (want && (!g->care || dist(ball, g->care_ball) > 6.0)) {
+            g->care_since = now;
+            g->care_ball = ball;
+        } else if (want && parked && now - g->care_since > 5.0) {
+            g->care_off_until = now + 3.0;
+            want = 0;
+        }
+        g->care = want;
+        if (g->care) defend = 1;
     }
     if (!defend) {
         if (g->state != GUARD_OFF) g->since = now;
@@ -162,7 +188,8 @@ int guard_step(Guard *g, const GuardIn *in, Motion *out, Vec2 *target) {
         double care = tune("GUARD_CARE_CM", GUARD_CARE_CM);
         double gx = goal.x - ball.x, gy = goal.y - ball.y, gl = fmax(hypot(gx, gy), 1.0);
         double along = ((in->self.x - ball.x) * gx + (in->self.y - ball.y) * gy) / gl;   // > 0: we are between ball and our goal
-        if (care > 0 && ball_goal < care && along < 6.0 && !we_hold && !running) {
+        (void)care;
+        if (g->care && !running) {
             double nx = -gy / gl, ny = gx / gl;
             double side = (in->self.x - ball.x) * nx + (in->self.y - ball.y) * ny >= 0 ? 1.0 : -1.0;
             Vec2 via = {ball.x + gx / gl * 14.0 + side * nx * 27.0, ball.y + gy / gl * 14.0 + side * ny * 27.0};
