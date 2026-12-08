@@ -14,8 +14,8 @@ static double wrap(double a) {
 static double clamp(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
 static double dist(Vec2 a, Vec2 b) { return hypot(a.x - b.x, a.y - b.y); }
 
-#define AXLE_TO_BALL_AT_COMB 10.5   // comb face 7.0 + ball radius
-#define TIP_F 15.0                  // the funnel teeth, ahead of the axle
+#define AXLE_TO_BALL_AT_COMB 9.5    // comb face 6.0 + ball radius
+#define TIP_F 14.5                  // the funnel teeth, ahead of the axle
 static double env_wall_line(void) {   // distance of our centre line from the wall in a wall run (half width 10.8: the front corner reaches the ball)
     static double v = -1;
     if (v < 0) v = getenv("ROBO_WALL_LINE") ? atof(getenv("ROBO_WALL_LINE")) : 11.5;
@@ -23,8 +23,8 @@ static double env_wall_line(void) {   // distance of our centre line from the wa
 }
 
 void blitz_params_default(BlitzParams *p) {
-    // cross-entropy search 2026-12-07 afternoon in .local/new/sim3 (36 -> 20 gearing, MEASURED motors, new body), randomised over delay, gearing, sluggish drive, bouncy ball (best36.txt)
-    *p = (BlitzParams){.k_theta = 0.159, .k_head = 4.022, .curve_slow = 2.384, .v_max = 0.991, .v_floor = 0.507, .v_near = 0.692, .near_cm = 47.062, .lat_slow = 5.478, .side_cm = 114.811, .back_cm = 30.337, .hold_k = 1.068, .hold_turn = 0.185, .v_carry = 0.775, .stop_margin = -3.754, .kick_range = 45.013, .tol_scale = 0.474, .lead_s = 0.486, .turn_max = 0.629, .clear_cm = 30.590, .rev_deg = 142.217, .rev_run = 25.815};
+    // 2026-12-07 evening: cross-entropy search in .local/new/sim3 with the motor model REFITTED on game driving (turns half as sharply as the calibration said); rev_deg set by hand
+    *p = (BlitzParams){.k_theta = 0.224, .k_head = 4.764, .curve_slow = 2.867, .v_max = 0.991, .v_floor = 0.605, .v_near = 0.845, .near_cm = 45.090, .lat_slow = 5.498, .side_cm = 113.859, .back_cm = 22.955, .hold_k = 1.220, .hold_turn = 0.260, .v_carry = 0.983, .stop_margin = -3.537, .kick_range = 38.364, .tol_scale = 0.466, .lead_s = 0.650, .turn_max = 0.775, .clear_cm = 27.753, .rev_deg = 163.000, .rev_run = 26.864};
 }
 
 void blitz_init(Blitz *z) {
@@ -48,10 +48,15 @@ void blitz_init(Blitz *z) {
 }
 
 // (speed fraction, turn fraction) in [-1,1] -> wheel powers -> the Motion that drive.c will turn back into exactly those powers
+static double g_bat_scale = 1.0;
+void blitz_set_plant_scale(double s) {
+    if (s > 0.5 && s < 2.0) g_bat_scale = s;
+}
+
 Motion blitz_motion_from(double v_frac, double turn) {
     double t = MAX_POWER * v_frac, d = MAX_POWER * turn;
     if (fabs(t) + fabs(d) > MAX_POWER) t = (t > 0 ? 1.0 : -1.0) * fmax(0.0, MAX_POWER - fabs(d));
-    double g = drive_gear();
+    double g = drive_gear() * g_bat_scale;   // drive.c divides by the same two factors, so the powers come out exactly as asked
     Motion m = {g * plantmap_v_ss(t), g * plantmap_w_ss(t, d)};
     return m;
 }
@@ -216,7 +221,7 @@ static Motion blitz_decide(Blitz *z, const BlitzIn *in) {
         // 2) lined up within range: swing
         // against an opponent a lane may be gone in a moment: shoot from farther when it is open
         double range = in->opp_valid ? fmax(p->kick_range, 95.0) : p->kick_range;
-        if (!blocked && in->swinger && p->kick_range > 0 && fabs(err) < tol && ball_to_goal < range && bf < 12.1 && fabs(bl) < 3.0 && now - z->last_kick_t > 1.0) {
+        if (!blocked && in->swinger && p->kick_range > 0 && fabs(err) < tol && ball_to_goal < range && bf < AXLE_TO_BALL_AT_COMB + 1.6 && fabs(bl) < 3.0 && now - z->last_kick_t > 1.0) {
             z->kick = 1;
             z->last_kick_t = now;
         }
@@ -233,7 +238,7 @@ static Motion blitz_decide(Blitz *z, const BlitzIn *in) {
         if (nose_gap < 1.0 && fabs(ball.y - f->mid_y) < f->goal_half_width) v = 0;   // never enter the protrusion
         // right at their goal: kick if roughly pointing in, otherwise turn on the spot with the ball (legal) - do not back off and leave it
         if (nose_gap < 5.0 && fabs(ball.y - f->mid_y) < f->goal_half_width && ball_to_goal < 30.0) {
-            if (fabs(err) < fmax(tol, 0.30) && bf < 12.6 && in->swinger && now - z->last_kick_t > 1.0) {
+            if (fabs(err) < fmax(tol, 0.30) && bf < AXLE_TO_BALL_AT_COMB + 2.1 && in->swinger && now - z->last_kick_t > 1.0) {
                 z->kick = 1;
                 z->last_kick_t = now;
                 return (Motion){0, 0};
@@ -282,10 +287,10 @@ static Motion blitz_decide(Blitz *z, const BlitzIn *in) {
         if (gap_m < 18.0 && gap_m > -3.0 && off_y < 9.0 && !contested) {
             double goal_dir = toward > 0 ? 0.0 : M_PI, herr = wrap(goal_dir - psi);
             double ahead_x = (ball.x - self.x) * toward, side_y = ball.y - self.y;
-            int square = fabs(herr) < (z->mouth_go ? 0.40 : 0.22) && fabs(side_y) < (z->mouth_go ? 6.0 : 3.5) && ahead_x > 7.0;
+            int square = fabs(herr) < (z->mouth_go ? 0.40 : 0.22) && fabs(side_y) < (z->mouth_go || ahead_x > 24.0 ? 6.0 : 3.5) && ahead_x > 7.0;   // from far back 6 cm can still be steered out (it must match the "there" test below, else it turns on the spot for ever)
             z->mouth_go = square;
             if (square) {   // straight in, gently; kick as soon as the ball is in the pocket
-                if (bf < 12.6 && fabs(bl) < 4.0 && in->swinger && now - z->last_kick_t > 1.0) { z->kick = 1; z->last_kick_t = now; }
+                if (bf < AXLE_TO_BALL_AT_COMB + 2.1 && fabs(bl) < 4.0 && in->swinger && now - z->last_kick_t > 1.0) { z->kick = 1; z->last_kick_t = now; }
                 double st = clamp(0.8 * herr + 0.02 * side_y * toward, -0.12, 0.12);
                 z->mode = 0;
                 return blitz_motion_from(0.45, st);

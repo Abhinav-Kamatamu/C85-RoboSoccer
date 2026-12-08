@@ -65,16 +65,16 @@ static inline double drive_gear(void) {
 // ---- planning geometry / assumptions (PLACEHOLDERS until measured; see .local/new/IDENT_HOWTO.md ruler list) ----
 #define PROTRUSION_DEPTH_CM       4.5    // goal protrusion depth beyond the end wall (user estimate, unmeasured)
 // ---- V5 body geometry (user ruler + photos 2026-12-04; all distances from the WHEEL AXLE midpoint, which is also the pivot point) ----
-#define BOT_FRONT_TIP_CM          15.0     // axle to the tips of the teeth: front 12 cm + teeth 3 cm (user, 2026-12-07 afternoon build)
+#define BOT_FRONT_TIP_CM          14.5     // axle to the tips of the teeth: front 11.5 cm + teeth 3 cm (user, 2026-12-07 evening build)
 #define BOT_REAR_CM               16.0     // axle to the back (user, 2026-12-07 afternoon build)
 #define BOT_PLATE_OVERHANG_CM     2.7    // licence plate sticks out behind the body (user): in reverse it, not the body, meets the ball first
 #define BOT_FULL_WIDTH_CM         21.6   // widest point (arm tips, user)
-#define BOT_TRACK_CM              14.5     // wheel centre to wheel centre (user, 2026-12-07 afternoon build)
-#define BOT_COMB_FRONT_CM         7.0      // ball-pushing face (swinger fingers) ahead of the axle: user measurement, 2026-12-07 afternoon build
+#define BOT_TRACK_CM              13.8     // wheel centre to wheel centre (user, 2026-12-07 evening build)
+#define BOT_COMB_FRONT_CM         6.0      // ball-pushing face (swinger fingers) ahead of the axle (user, 2026-12-07 evening build)
 // Tracked blob (red jersey) vs axle, MEASURED from in-place spins (circle fit, 36 spins: blob circles the pivot at 8.4 cm, pivot 7.85 cm toward the nose, 0.2 cm sideways)
 // and straight drives (blob axis is 2.6 deg off the drive direction in BOTH forward and reverse = a mounting angle): see .local/new/scripts/geom_check.py
 // 2026-12-07 rebuild: the jersey moved 1 cm forward (its front edge is now 2 cm ahead of the wheel, was 1 cm), so 7.85 - 1.0. VERIFY with the calibration spins.
-#define BLOB_BEHIND_AXLE_CM       7.85     // jersey front edge now 1 cm ahead of the axle (was 2 cm -> 6.85). VERIFY with the calibration spins.
+#define BLOB_BEHIND_AXLE_CM       8.1      // measured from the in-place spins of the 2026-12-07 14:55 and 15:01 calibration runs (8.0-8.2). Check again if the jersey or axle moves.
 #define HEADING_BIAS_RAD          0.0449 // true drive axis = blob axis + this (2.57 deg)
 #define BOT_RADIUS_CM             17.0   // swept circle about the axle: arm-tip corner sqrt(13.5^2 + 10.8^2) = 17.3, rear 15.5
 #define BALL_RADIUS_CM            3.5
@@ -293,7 +293,7 @@ static inline double drive_gear(void) {
 #define SWING_ALIGN_TOL_RAD       0.30   // pivot-complete tolerance when the swinger is on (17 deg): the strike phase keeps steering while it drives in, so ending the pivot sooner saves ~0.7 s per goal (sim: 7.9 -> 7.2 s, contact heading unchanged); the kick itself still needs 0.10 rad. env ROBO_ALIGN_TOL overrides
 #define SWING_POWER               70     // magnitude; the swinger kicks with NEGATIVE power
 #define SWING_CARRY_S             0.40   // keep driving this long after the kick command (BT latency ~0.2 s + arm travel): the ball must still be on the comb when the fingers arrive
-#define SWING_TRIGGER_F_CM        11.2   // swing when the ball centre is at most this far ahead of the (predicted) axle (comb face 7.4 + ball radius 3.5 = 10.9 when touching) ...
+#define SWING_TRIGGER_F_CM        10.2   // swing when the ball centre is at most this far ahead of the (predicted) axle (comb face 6.0 + ball radius 3.5 = 9.5 when touching) ...
 #define SWING_TRIGGER_MIN_F_CM    6.0
 // ---- time-optimal approach without pivots (tpath.c) ----
 #define CTRL_TPATH                0      // env ROBO_TPATH=1 replaces the waypoint/curve approach for direct and bank shots
@@ -334,7 +334,7 @@ static inline double drive_gear(void) {
 #define THROTTLE_REV              0.9
 #define THROTTLE_W_MAX            3.5    // rad/s: never scale the turn rate beyond this
 #define CAPTURE_ZONE_F_CM         32.0   // ball this close ahead: steer to centre on it
-#define CAPTURE_TIP_F_CM          15.0     // where the tips are, ahead of the axle
+#define CAPTURE_TIP_F_CM          14.5     // where the tips are, ahead of the axle
 #define CAPTURE_LAT_CM            3.5      // allowed offset at the tips (opening 14.5 cm, ball 6.7 -> +-3.9 physical); more -> back off and try again
 #define CAPTURE_V_CMPS            30.0
 #define CAPTURE_CLEAR_CM          2.0    // ball farther than tips + this: turn in; nearer and off-centre: back off

@@ -5,6 +5,7 @@
  (so world.log keeps being produced exactly as before), and command zero
  motion. Replace the body of each with the new estimator/controller/strategy.
 ***************************************************/
+#include "blitz.h"
 #include "modes.h"
 #include "../roboAI.h"
 #include "drive.h"
@@ -298,13 +299,14 @@ void mode_soccer_step(struct RoboAI *ai, struct blob *blobs) {
             } else {
                 double volts = NAN, ms = NAN;
                 if (drive_bt_read_battery(&volts, &ms) && volts > 5.0 && volts < 10.0) {
-                    plant_scale = 1.0 + 0.16 * (volts - 7.2);
+                    plant_scale = 1.0 + 0.16 * (volts - 7.35);   // 7.35 V = the battery during the data motion.cal was fitted on
                     if (plant_scale < 0.85) plant_scale = 0.85;
                     if (plant_scale > 1.25) plant_scale = 1.25;
-                    fprintf(stderr, "[brain] battery %.2f V -> plant scale %.3f (map measured at 7.2 V)\n", volts, plant_scale);
+                    fprintf(stderr, "[brain] battery %.2f V -> plant scale %.3f (motion.cal fitted at about 7.35 V)\n", volts, plant_scale);
                 }
             }
             drive_set_plant_scale(plant_scale);
+            blitz_set_plant_scale(plant_scale);
         }
 
         // Online speed / turn-rate gain adaptation is OFF by default; ROBO_ADAPT=1 enables it (A/B on the robot)

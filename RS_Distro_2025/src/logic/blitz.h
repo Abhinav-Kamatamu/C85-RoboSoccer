@@ -77,6 +77,8 @@ Motion blitz_control(Blitz *z, const BlitzIn *in);
 void blitz_step(Blitz *z, const World *w, Motion *out);
 // Wheel-power level building blocks (also used by guard.c). Fractions in [-1,1] of full power.
 Motion blitz_motion_from(double v_frac, double turn);
+// Battery: how fast the motors are now relative to the voltage motion.cal was fitted at. Blitz asks for POWER fractions; this only scales the speeds it predicts, never the power sent.
+void blitz_set_plant_scale(double s);
 // Drive curvature k (1/cm) with the faster wheel at `peak`; turn_max caps the differential.
 Motion blitz_motion_curve(double k, double peak, double turn_max, int forward);
 // Brake before any corner of the robot would cross a goal mouth line (never be inside a goal).

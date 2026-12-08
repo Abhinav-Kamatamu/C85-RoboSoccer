@@ -1,10 +1,12 @@
-# fitted by fit_motion.py from 20261207_145523 20261207_150140 (delay 0.156 s -> check PLAN_CMD_DELAY_S in config.h; lags 0.027/0.059 s)
-v_gain_f 0.5990
-v_db_f 9.81
-v_gain_r 0.5990
-v_db_r 9.81
-arc_gain 0.1350
-arc_db 12.15
+# 2026-12-07 evening: refitted on ~20 min of GAME driving (runs 15:31-17:02), checked on run 17:08 held out: position error 2.9 -> 1.2 cm, heading 6.9 -> 3.7 deg (0.35 s ahead).
+# The robot turns about half as sharply while driving as the calibration arcs suggested. Spin values are from the calibration run (games contain almost no spins).
+# delay 0.117 s + lags 0.09 / 0.14 s. Battery during this data: about 7.35 V. The previous file is in .local/new/snapshots/pre_gamefit/motion.cal
+v_gain_f 0.5410
+v_db_f 15.50
+v_gain_r 0.5410
+v_db_r 15.50
+arc_gain 0.0632
+arc_db 6.17
 spin_gain 0.0811
 spin_db 12.15
 gear 1
