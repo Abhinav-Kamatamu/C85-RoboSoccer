@@ -128,7 +128,7 @@ void deletePyramid(struct pyramid *pyr);			// De-allocate pyramid data
 // Image I/O  functions
 struct image *readPPM(const char *name);		// Read a PPM image from file
 int writePPM(const char *name, struct image *im);	// Write PPM image to file
-int writeJPEG(const char *name, struct image *im, int quality);	// Write compressed JPEG (quality 0-100)
+int writeJPEG(const char *name, struct image *im, int quality);
 
 #endif
 

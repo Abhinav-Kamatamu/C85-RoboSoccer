@@ -108,15 +108,20 @@ am_roboSoccer_OBJECTS = roboSoccer.$(OBJEXT) \
 	imagecapture/gui.$(OBJEXT) imagecapture/imageProc.$(OBJEXT) \
 	imagecapture/svdDynamic.$(OBJEXT) imagecapture/utils.$(OBJEXT) \
 	imagecapture/v4l2uvc.$(OBJEXT) API/btcomm.$(OBJEXT) \
-	API/ev3_motor_ext.$(OBJEXT) roboAI.$(OBJEXT) \
-	logic/vec2.$(OBJEXT) logic/drive.$(OBJEXT) logic/fsm.$(OBJEXT) \
-	logic/perception.$(OBJEXT) logic/gyro.$(OBJEXT) \
-	logic/modes.$(OBJEXT) logic/ident.$(OBJEXT) \
-	logic/field.$(OBJEXT) logic/plan.$(OBJEXT) \
+	roboAI.$(OBJEXT) logic/geometry.$(OBJEXT) \
+	logic/drive.$(OBJEXT) logic/fsm.$(OBJEXT) \
+	logic/perception.$(OBJEXT) logic/pose.$(OBJEXT) \
+	logic/plan.$(OBJEXT) logic/tpath.$(OBJEXT) \
 	logic/ballmem.$(OBJEXT) logic/role.$(OBJEXT) \
-	logic/mpc.$(OBJEXT) logic/tpath.$(OBJEXT) \
-	logic/defence.$(OBJEXT) logic/blitz.$(OBJEXT) \
-	logic/guard.$(OBJEXT) logic/soccer.$(OBJEXT)
+	logic/skills.$(OBJEXT) logic/skill_shot.$(OBJEXT) \
+	logic/skill_wall.$(OBJEXT) logic/skill_attack.$(OBJEXT) \
+	logic/skill_defend.$(OBJEXT) logic/skill_recover.$(OBJEXT) \
+	logic/skill_safety.$(OBJEXT) logic/soccer_sense.$(OBJEXT) \
+	logic/mode_soccer.$(OBJEXT) \
+	logic/mode_soccer_adapter.$(OBJEXT) \
+	logic/mode_penalty.$(OBJEXT) \
+	logic/mode_penalty_adapter.$(OBJEXT) \
+	logic/mode_chase.$(OBJEXT) logic/mode_chase_adapter.$(OBJEXT)
 roboSoccer_OBJECTS = $(am_roboSoccer_OBJECTS)
 roboSoccer_LDADD = $(LDADD)
 AM_V_P = $(am__v_P_@AM_V@)
@@ -135,22 +140,28 @@ DEFAULT_INCLUDES = -I.@am__isrc@ -I$(top_builddir)/include
 depcomp = $(SHELL) $(top_srcdir)/depcomp
 am__maybe_remake_depfiles = depfiles
 am__depfiles_remade = ./$(DEPDIR)/roboAI.Po ./$(DEPDIR)/roboSoccer.Po \
-	API/$(DEPDIR)/btcomm.Po API/$(DEPDIR)/ev3_motor_ext.Po \
-	imagecapture/$(DEPDIR)/avilib.Po \
+	API/$(DEPDIR)/btcomm.Po imagecapture/$(DEPDIR)/avilib.Po \
 	imagecapture/$(DEPDIR)/color.Po imagecapture/$(DEPDIR)/gui.Po \
 	imagecapture/$(DEPDIR)/imageCapture.Po \
 	imagecapture/$(DEPDIR)/imageProc.Po \
 	imagecapture/$(DEPDIR)/svdDynamic.Po \
 	imagecapture/$(DEPDIR)/utils.Po \
 	imagecapture/$(DEPDIR)/v4l2uvc.Po logic/$(DEPDIR)/ballmem.Po \
-	logic/$(DEPDIR)/blitz.Po logic/$(DEPDIR)/defence.Po \
-	logic/$(DEPDIR)/drive.Po logic/$(DEPDIR)/field.Po \
-	logic/$(DEPDIR)/fsm.Po logic/$(DEPDIR)/guard.Po \
-	logic/$(DEPDIR)/gyro.Po logic/$(DEPDIR)/ident.Po \
-	logic/$(DEPDIR)/modes.Po logic/$(DEPDIR)/mpc.Po \
+	logic/$(DEPDIR)/drive.Po logic/$(DEPDIR)/fsm.Po \
+	logic/$(DEPDIR)/geometry.Po logic/$(DEPDIR)/mode_chase.Po \
+	logic/$(DEPDIR)/mode_chase_adapter.Po \
+	logic/$(DEPDIR)/mode_penalty.Po \
+	logic/$(DEPDIR)/mode_penalty_adapter.Po \
+	logic/$(DEPDIR)/mode_soccer.Po \
+	logic/$(DEPDIR)/mode_soccer_adapter.Po \
 	logic/$(DEPDIR)/perception.Po logic/$(DEPDIR)/plan.Po \
-	logic/$(DEPDIR)/role.Po logic/$(DEPDIR)/soccer.Po \
-	logic/$(DEPDIR)/tpath.Po logic/$(DEPDIR)/vec2.Po
+	logic/$(DEPDIR)/pose.Po logic/$(DEPDIR)/role.Po \
+	logic/$(DEPDIR)/skill_attack.Po \
+	logic/$(DEPDIR)/skill_defend.Po \
+	logic/$(DEPDIR)/skill_recover.Po \
+	logic/$(DEPDIR)/skill_safety.Po logic/$(DEPDIR)/skill_shot.Po \
+	logic/$(DEPDIR)/skill_wall.Po logic/$(DEPDIR)/skills.Po \
+	logic/$(DEPDIR)/soccer_sense.Po logic/$(DEPDIR)/tpath.Po
 am__mv = mv -f
 COMPILE = $(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) \
 	$(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS)
@@ -291,16 +302,13 @@ top_build_prefix = @top_build_prefix@
 top_builddir = @top_builddir@
 top_srcdir = @top_srcdir@
 roboSoccer_SOURCES = roboSoccer.c imagecapture/imageCapture.c imagecapture/avilib.c imagecapture/color.c imagecapture/gui.c imagecapture/imageProc.c imagecapture/svdDynamic.c imagecapture/utils.c imagecapture/v4l2uvc.c \
-			API/btcomm.c API/ev3_motor_ext.c roboAI.c \
-			logic/vec2.c logic/drive.c logic/fsm.c logic/perception.c logic/gyro.c logic/modes.c logic/ident.c logic/field.c logic/plan.c logic/ballmem.c logic/role.c logic/mpc.c logic/tpath.c logic/defence.c logic/blitz.c logic/guard.c logic/soccer.c
+			API/btcomm.c roboAI.c \
+			logic/geometry.c logic/drive.c logic/fsm.c logic/perception.c logic/pose.c logic/plan.c logic/tpath.c logic/ballmem.c logic/role.c \
+			logic/skills.c logic/skill_shot.c logic/skill_wall.c logic/skill_attack.c logic/skill_defend.c logic/skill_recover.c logic/skill_safety.c logic/soccer_sense.c \
+			logic/mode_soccer.c logic/mode_soccer_adapter.c logic/mode_penalty.c logic/mode_penalty_adapter.c logic/mode_chase.c logic/mode_chase_adapter.c
 
 AM_CPPFLAGS = -fpermissive
-# OpenMP: the vision code (fieldUnwarp2, bgSubtract3, display copy, imageProc)
-# is full of "#pragma omp parallel for". Without -fopenmp those are
-# IGNORED!!!!! and the whole pipeline runs on A SINGULAR thread (Insert Barfing
-# emoji cuz EWWWWWWWWWW). AM_CFLAGS is used for both
-# compiling and linking here, so this also ropes in libgomp. The same flag is
-# in compile_standalone.sh.
+# without this the vision loops run on one thread
 AM_CFLAGS = -fopenmp
 all: all-am
 
@@ -407,15 +415,13 @@ API/$(DEPDIR)/$(am__dirstamp):
 	@: > API/$(DEPDIR)/$(am__dirstamp)
 API/btcomm.$(OBJEXT): API/$(am__dirstamp) \
 	API/$(DEPDIR)/$(am__dirstamp)
-API/ev3_motor_ext.$(OBJEXT): API/$(am__dirstamp) \
-	API/$(DEPDIR)/$(am__dirstamp)
 logic/$(am__dirstamp):
 	@$(MKDIR_P) logic
 	@: > logic/$(am__dirstamp)
 logic/$(DEPDIR)/$(am__dirstamp):
 	@$(MKDIR_P) logic/$(DEPDIR)
 	@: > logic/$(DEPDIR)/$(am__dirstamp)
-logic/vec2.$(OBJEXT): logic/$(am__dirstamp) \
+logic/geometry.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
 logic/drive.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
@@ -423,31 +429,43 @@ logic/fsm.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
 logic/perception.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
-logic/gyro.$(OBJEXT): logic/$(am__dirstamp) \
-	logic/$(DEPDIR)/$(am__dirstamp)
-logic/modes.$(OBJEXT): logic/$(am__dirstamp) \
-	logic/$(DEPDIR)/$(am__dirstamp)
-logic/ident.$(OBJEXT): logic/$(am__dirstamp) \
-	logic/$(DEPDIR)/$(am__dirstamp)
-logic/field.$(OBJEXT): logic/$(am__dirstamp) \
+logic/pose.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
 logic/plan.$(OBJEXT): logic/$(am__dirstamp) \
+	logic/$(DEPDIR)/$(am__dirstamp)
+logic/tpath.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
 logic/ballmem.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
 logic/role.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
-logic/mpc.$(OBJEXT): logic/$(am__dirstamp) \
+logic/skills.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
-logic/tpath.$(OBJEXT): logic/$(am__dirstamp) \
+logic/skill_shot.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
-logic/defence.$(OBJEXT): logic/$(am__dirstamp) \
+logic/skill_wall.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
-logic/blitz.$(OBJEXT): logic/$(am__dirstamp) \
+logic/skill_attack.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
-logic/guard.$(OBJEXT): logic/$(am__dirstamp) \
+logic/skill_defend.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
-logic/soccer.$(OBJEXT): logic/$(am__dirstamp) \
+logic/skill_recover.$(OBJEXT): logic/$(am__dirstamp) \
+	logic/$(DEPDIR)/$(am__dirstamp)
+logic/skill_safety.$(OBJEXT): logic/$(am__dirstamp) \
+	logic/$(DEPDIR)/$(am__dirstamp)
+logic/soccer_sense.$(OBJEXT): logic/$(am__dirstamp) \
+	logic/$(DEPDIR)/$(am__dirstamp)
+logic/mode_soccer.$(OBJEXT): logic/$(am__dirstamp) \
+	logic/$(DEPDIR)/$(am__dirstamp)
+logic/mode_soccer_adapter.$(OBJEXT): logic/$(am__dirstamp) \
+	logic/$(DEPDIR)/$(am__dirstamp)
+logic/mode_penalty.$(OBJEXT): logic/$(am__dirstamp) \
+	logic/$(DEPDIR)/$(am__dirstamp)
+logic/mode_penalty_adapter.$(OBJEXT): logic/$(am__dirstamp) \
+	logic/$(DEPDIR)/$(am__dirstamp)
+logic/mode_chase.$(OBJEXT): logic/$(am__dirstamp) \
+	logic/$(DEPDIR)/$(am__dirstamp)
+logic/mode_chase_adapter.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
 
 roboSoccer$(EXEEXT): $(roboSoccer_OBJECTS) $(roboSoccer_DEPENDENCIES) $(EXTRA_roboSoccer_DEPENDENCIES) 
@@ -466,7 +484,6 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/roboAI.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/roboSoccer.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@API/$(DEPDIR)/btcomm.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@API/$(DEPDIR)/ev3_motor_ext.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@imagecapture/$(DEPDIR)/avilib.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@imagecapture/$(DEPDIR)/color.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@imagecapture/$(DEPDIR)/gui.Po@am__quote@ # am--include-marker
@@ -476,22 +493,28 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@imagecapture/$(DEPDIR)/utils.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@imagecapture/$(DEPDIR)/v4l2uvc.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/ballmem.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/blitz.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/defence.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/drive.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/field.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/fsm.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/guard.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/gyro.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/ident.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/modes.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/mpc.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/geometry.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/mode_chase.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/mode_chase_adapter.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/mode_penalty.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/mode_penalty_adapter.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/mode_soccer.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/mode_soccer_adapter.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/perception.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/plan.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/pose.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/role.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/soccer.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/skill_attack.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/skill_defend.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/skill_recover.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/skill_safety.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/skill_shot.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/skill_wall.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/skills.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/soccer_sense.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/tpath.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/vec2.Po@am__quote@ # am--include-marker
 
 $(am__depfiles_remade):
 	@$(MKDIR_P) $(@D)
@@ -650,7 +673,6 @@ distclean: distclean-am
 		-rm -f ./$(DEPDIR)/roboAI.Po
 	-rm -f ./$(DEPDIR)/roboSoccer.Po
 	-rm -f API/$(DEPDIR)/btcomm.Po
-	-rm -f API/$(DEPDIR)/ev3_motor_ext.Po
 	-rm -f imagecapture/$(DEPDIR)/avilib.Po
 	-rm -f imagecapture/$(DEPDIR)/color.Po
 	-rm -f imagecapture/$(DEPDIR)/gui.Po
@@ -660,22 +682,28 @@ distclean: distclean-am
 	-rm -f imagecapture/$(DEPDIR)/utils.Po
 	-rm -f imagecapture/$(DEPDIR)/v4l2uvc.Po
 	-rm -f logic/$(DEPDIR)/ballmem.Po
-	-rm -f logic/$(DEPDIR)/blitz.Po
-	-rm -f logic/$(DEPDIR)/defence.Po
 	-rm -f logic/$(DEPDIR)/drive.Po
-	-rm -f logic/$(DEPDIR)/field.Po
 	-rm -f logic/$(DEPDIR)/fsm.Po
-	-rm -f logic/$(DEPDIR)/guard.Po
-	-rm -f logic/$(DEPDIR)/gyro.Po
-	-rm -f logic/$(DEPDIR)/ident.Po
-	-rm -f logic/$(DEPDIR)/modes.Po
-	-rm -f logic/$(DEPDIR)/mpc.Po
+	-rm -f logic/$(DEPDIR)/geometry.Po
+	-rm -f logic/$(DEPDIR)/mode_chase.Po
+	-rm -f logic/$(DEPDIR)/mode_chase_adapter.Po
+	-rm -f logic/$(DEPDIR)/mode_penalty.Po
+	-rm -f logic/$(DEPDIR)/mode_penalty_adapter.Po
+	-rm -f logic/$(DEPDIR)/mode_soccer.Po
+	-rm -f logic/$(DEPDIR)/mode_soccer_adapter.Po
 	-rm -f logic/$(DEPDIR)/perception.Po
 	-rm -f logic/$(DEPDIR)/plan.Po
+	-rm -f logic/$(DEPDIR)/pose.Po
 	-rm -f logic/$(DEPDIR)/role.Po
-	-rm -f logic/$(DEPDIR)/soccer.Po
+	-rm -f logic/$(DEPDIR)/skill_attack.Po
+	-rm -f logic/$(DEPDIR)/skill_defend.Po
+	-rm -f logic/$(DEPDIR)/skill_recover.Po
+	-rm -f logic/$(DEPDIR)/skill_safety.Po
+	-rm -f logic/$(DEPDIR)/skill_shot.Po
+	-rm -f logic/$(DEPDIR)/skill_wall.Po
+	-rm -f logic/$(DEPDIR)/skills.Po
+	-rm -f logic/$(DEPDIR)/soccer_sense.Po
 	-rm -f logic/$(DEPDIR)/tpath.Po
-	-rm -f logic/$(DEPDIR)/vec2.Po
 	-rm -f Makefile
 distclean-am: clean-am distclean-compile distclean-generic \
 	distclean-tags
@@ -724,7 +752,6 @@ maintainer-clean: maintainer-clean-am
 		-rm -f ./$(DEPDIR)/roboAI.Po
 	-rm -f ./$(DEPDIR)/roboSoccer.Po
 	-rm -f API/$(DEPDIR)/btcomm.Po
-	-rm -f API/$(DEPDIR)/ev3_motor_ext.Po
 	-rm -f imagecapture/$(DEPDIR)/avilib.Po
 	-rm -f imagecapture/$(DEPDIR)/color.Po
 	-rm -f imagecapture/$(DEPDIR)/gui.Po
@@ -734,22 +761,28 @@ maintainer-clean: maintainer-clean-am
 	-rm -f imagecapture/$(DEPDIR)/utils.Po
 	-rm -f imagecapture/$(DEPDIR)/v4l2uvc.Po
 	-rm -f logic/$(DEPDIR)/ballmem.Po
-	-rm -f logic/$(DEPDIR)/blitz.Po
-	-rm -f logic/$(DEPDIR)/defence.Po
 	-rm -f logic/$(DEPDIR)/drive.Po
-	-rm -f logic/$(DEPDIR)/field.Po
 	-rm -f logic/$(DEPDIR)/fsm.Po
-	-rm -f logic/$(DEPDIR)/guard.Po
-	-rm -f logic/$(DEPDIR)/gyro.Po
-	-rm -f logic/$(DEPDIR)/ident.Po
-	-rm -f logic/$(DEPDIR)/modes.Po
-	-rm -f logic/$(DEPDIR)/mpc.Po
+	-rm -f logic/$(DEPDIR)/geometry.Po
+	-rm -f logic/$(DEPDIR)/mode_chase.Po
+	-rm -f logic/$(DEPDIR)/mode_chase_adapter.Po
+	-rm -f logic/$(DEPDIR)/mode_penalty.Po
+	-rm -f logic/$(DEPDIR)/mode_penalty_adapter.Po
+	-rm -f logic/$(DEPDIR)/mode_soccer.Po
+	-rm -f logic/$(DEPDIR)/mode_soccer_adapter.Po
 	-rm -f logic/$(DEPDIR)/perception.Po
 	-rm -f logic/$(DEPDIR)/plan.Po
+	-rm -f logic/$(DEPDIR)/pose.Po
 	-rm -f logic/$(DEPDIR)/role.Po
-	-rm -f logic/$(DEPDIR)/soccer.Po
+	-rm -f logic/$(DEPDIR)/skill_attack.Po
+	-rm -f logic/$(DEPDIR)/skill_defend.Po
+	-rm -f logic/$(DEPDIR)/skill_recover.Po
+	-rm -f logic/$(DEPDIR)/skill_safety.Po
+	-rm -f logic/$(DEPDIR)/skill_shot.Po
+	-rm -f logic/$(DEPDIR)/skill_wall.Po
+	-rm -f logic/$(DEPDIR)/skills.Po
+	-rm -f logic/$(DEPDIR)/soccer_sense.Po
 	-rm -f logic/$(DEPDIR)/tpath.Po
-	-rm -f logic/$(DEPDIR)/vec2.Po
 	-rm -f Makefile
 maintainer-clean-am: distclean-am maintainer-clean-generic
 

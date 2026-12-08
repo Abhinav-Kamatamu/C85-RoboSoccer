@@ -29,28 +29,20 @@
 ***************************************************************************/
 
 #include "roboAI.h"			// <--- Look at this header file!
-#include "logic/modes.h"
+#include "logic/mode_soccer.h"
+#include "logic/mode_penalty.h"
+#include "logic/mode_chase.h"
 #include "logic/perception.h"
 #include "logic/clock.h"
 #include "logic/drive.h"
-#include "logic/vec2.h"
+#include "logic/geometry.h"
 #include "logic/blobgate.h"
-#include "logic/config.h"
-// Ball plausibility gate (blobgate.h) is on unless ROBOSOCCER_BALL_GATE=0
-static int ball_gate_on(void) {
-    static int enabled = -1;
-    if (enabled < 0) {
-        const char *env = getenv("ROBOSOCCER_BALL_GATE");
-        enabled = !(env && env[0] == '0');
-    }
-    return enabled;
-}
+#include "logic/ai_config.h"
 extern int sx;              // Get access to the image size from the imageCapture module
 extern int sy;
 extern int botCol;
 extern int AIMode;
-extern char coloursFile[256]; // Whatever calibration file imageCapture.c actually loaded
-                               // (colours.dat by default, or argv[4] if one was given)
+extern char coloursFile[256];
 int laggy=0;
 
 /**************************************************************
@@ -222,19 +214,22 @@ struct blob *id_coloured_blob2(struct RoboAI *ai, struct blob *blobs, int col)
  double maxgray;
  int grayness;
  int i;
- // imageCapture.c: the CURRENT reference hues. 2026-12-04: this function used to read colours.dat once
- // into a static copy, so recalibrating ('c') in a running session left blob IDENTIFICATION on the OLD
- // hues while the image pipeline used the new ones.
+ // use the live reference hues so recalibrating takes effect right away
  extern double Mhues[4];
  double Mh[4];
- double mx0,my0,mx1,my1,mx2,my2;
- FILE *f=NULL; (void)f;
- for (i=0;i<4;i++) Mh[i]=Mhues[i];
- if (Mh[0]!=-1)
+ double mx0, my0, mx1, my1, mx2, my2;
+ FILE *f = NULL;
+ (void)f;
+ for (i = 0; i < 4; i++)
+  Mh[i] = Mhues[i];
+ if (Mh[0] != -1)
  {
-   mx0=cos(Mh[0]); my0=sin(Mh[0]);
-   mx1=cos(Mh[1]); my1=sin(Mh[1]);
-   mx2=cos(Mh[2]); my2=sin(Mh[2]);
+  mx0 = cos(Mh[0]);
+  my0 = sin(Mh[0]);
+  mx1 = cos(Mh[1]);
+  my1 = sin(Mh[1]);
+  mx2 = cos(Mh[2]);
+  my2 = sin(Mh[2]);
  }
 
  if (Mh[0]==-1)
@@ -268,32 +263,15 @@ struct blob *id_coloured_blob2(struct RoboAI *ai, struct blob *blobs, int col)
  // If the dot product is 1 the colours are identical (their vectors perfectly aligned), 
  // from there, the dot product decreases as the colour vectors start to point in different
  // directions. Two colours that are opposite will result in a dot product of -1.
- 
- // Normalise the size term by the largest blob OF THIS COLOUR, not by the largest blob in the frame.
- // (2026-12-05: with a pale ball - saturation 0.36, so S^2 = 0.13 - and one big dark-blue shadow blob in
- // the same frame, size/maxsize fell low enough that fit stayed under the 0.025 floor and the ball was
- // never reported, although its blob was clearly classified.)
- p=blobs;
- while (p!=NULL)
- { 
-  double dpp=cos(p->H)*vr_x+sin(p->H)*vr_y;
-  if (dpp>mincos&&p->size>maxsize) maxsize=p->size;
-  p=p->next;
- }
- // ROBOSOCCER_BLOB_DEBUG=1: print blob-matching details about once per second
- static int blob_dbg=-1;
- if (blob_dbg<0) {
-  const char *e=getenv("ROBOSOCCER_BLOB_DEBUG");
-  blob_dbg=(e&&e[0]=='1');
- }
- static double blob_dbg_t=0;
- int dbg_now=0;
- if (blob_dbg&&maintenant()-blob_dbg_t>1.0) {
-  dbg_now=1;
-  blob_dbg_t=maintenant();
-  fprintf(stderr,"[blob debug] colour %d: reference dp > %.2f, largest matching blob %.0f px\n",col,mincos,maxsize);
- }
 
+  // size is compared to the biggest blob of the same colour
+  p = blobs;
+  while (p != NULL)
+  {
+   double dpp = cos(p->H) * vr_x + sin(p->H) * vr_y;
+   if (dpp > mincos && p->size > maxsize) maxsize = p->size;
+   p = p->next;
+  }
  p=blobs;
  fnd=NULL;
  while (p!=NULL)
@@ -317,21 +295,14 @@ struct blob *id_coloured_blob2(struct RoboAI *ai, struct blob *blobs, int col)
   grayness=0;
   if (fabs(p->R-p->G)/p->R<maxgray&&fabs(p->R-p->G)/p->G<maxgray&&fabs(p->R-p->B)/p->R<maxgray&&fabs(p->R-p->B)/p->B<maxgray&&\
       fabs(p->G-p->B)/p->G<maxgray&&fabs(p->G-p->B)/p->B<maxgray) grayness=1;
-  
-  // col==2 is the ball, genuinely smaller than a bot's jersey - only
-  // bots (col 0/1) get the absolute size floor. See BOT_MIN_BLOB_SIZE_PX's
-  // own comment (ai_config.h) for why this exists alongside maxfit's
-  // relative-to-this-frame size ratio above.
+
+  // skip blobs that are the wrong size for a ball or too dim for a jersey
   int plausible = 1;
-  if (col==2 && ball_gate_on()) {
-      plausible = ball_blob_plausible((double)p->size, p->x2 - p->x1 + 1, p->y2 - p->y1 + 1, (double)sx / field_w_cm(), BALL_RADIUS_CM);
-  }
-  if (col!=2 && !bot_blob_bright_enough(p->V, BOT_MIN_BLOB_V)) plausible = 0;
-  if (dbg_now&&dp>0.5) {
-   fprintf(stderr,"[blob debug]   colour %d candidate: size %d bbox %dx%d at (%.0f,%.0f) hue %.0f deg dp %.3f S %.2f V %.2f RGB (%.0f,%.0f,%.0f) fit %.4f (need > %.3f) gray %d plausible %d\n",
-           col,(int)p->size,p->x2-p->x1+1,p->y2-p->y1+1,p->cx,p->cy,p->H*57.2958,dp,p->S,p->V,p->R,p->G,p->B,fit,maxfit,grayness,plausible);
-  }
-  if (plausible&&fit>maxfit&&dp>mincos&&grayness==0&&(col==2||p->size>=BOT_MIN_BLOB_SIZE_PX))
+  if (col == 2)
+   plausible = ball_blob_plausible((double)p->size, p->x2 - p->x1 + 1, p->y2 - p->y1 + 1, (double)sx / field_w_cm(),
+                                   BALL_RADIUS_CM);
+  if (col != 2 && !bot_blob_bright_enough(p->V, BOT_MIN_BLOB_V)) plausible = 0;
+  if (plausible && fit > maxfit && dp > mincos && grayness == 0 && (col == 2 || p->size >= BOT_MIN_BLOB_SIZE_PX))
   {
    fnd=p;
    maxfit=fit;
@@ -435,37 +406,25 @@ void track_agents(struct RoboAI *ai, struct blob *blobs)
  
  // ID our bot - the colour is set from commane line, 0=Blue, 1=Red
  p=id_coloured_blob2(ai,blobs,ai->st.botCol);
- // Reject a matching-colour blob whose position implies an impossible
- // jump from the last TRUSTED self position, instead of blindly
- // accepting whatever matched this frame. Found 2026-12-03 on real
- // hardware (home test, a decoy red object in the background): perception.c's
- // own MAX_PLAUSIBLE_SPEED_CMPS gate caught the first frame (correctly
- // marked it lost), but THIS function still unconditionally updated
- // old_scx/old_scy to the decoy's position regardless - so the very next
- // frame's delta was measured against the decoy itself (tiny, trivially
- // "plausible"), permanently capitulating to the wrong blob. Confirmed:
- // self "moved" 62cm in one 37ms frame, then the AI drove off the field
- // steering toward that fictitious position. Freezing old_scx/old_scy
- // (and the baseline timestamp) on rejection instead of updating them
- // gives the gate a real chance on every subsequent frame, not just the
- // first - exactly perception.c's own logic, just applied where the
- // baseline actually gets clobbered.
+ // ignore a blob that would mean we jumped impossibly far
  static double last_baseline_t = -1.0;
  static int have_baseline = 0;
  int self_plausible = 1;
- if (p!=NULL && have_baseline) {
+ if (p != NULL && have_baseline)
+ {
   double now_t = maintenant();
   double dt = now_t - last_baseline_t;
-  if (dt > 0) {
+  if (dt > 0)
+  {
    double px_per_cm_x = (double)sx / field_w_cm();
    double px_per_cm_y = (double)sy / field_h_cm();
    double ddx = (p->cx - ai->st.old_scx) / px_per_cm_x;
    double ddy = (p->cy - ai->st.old_scy) / px_per_cm_y;
-   double implied_speed = sqrt(ddx*ddx + ddy*ddy) / dt;
+   double implied_speed = sqrt(ddx * ddx + ddy * ddy) / dt;
    if (implied_speed > MAX_PLAUSIBLE_SPEED_CMPS) self_plausible = 0;
   }
  }
- if (p!=NULL&&p!=ai->st.ball&&self_plausible)
+ if (p != NULL && p != ai->st.ball && self_plausible)
  {
   ai->st.self=p;			// Update pointer to self-blob
   ai->st.selfID=1;
@@ -494,7 +453,7 @@ void track_agents(struct RoboAI *ai, struct blob *blobs)
   }
   ai->st.self->mx=ai->st.smx;
   ai->st.self->my=ai->st.smy;
-  ai->st.old_scx=p->cx;
+  ai->st.old_scx = p->cx;
   ai->st.old_scy=p->cy;
   ai->st.self->idtype=1;
   have_baseline = 1;
@@ -576,19 +535,10 @@ void id_bot(struct RoboAI *ai, struct blob *blobs)
  
  track_agents(ai,blobs);		// Call the tracking function to find each agent
 
- // Was a direct BT_drive() call from the main/image-capture thread - the
- // exact same concurrency bug found (and fixed) three other times this
- // session (top motor, gyro, manual-override keys): the dedicated BT
- // thread (drive.c's bt_thread_fn) owns the socket exclusively, and a
- // second thread touching it races and can hang the whole program. This
- // one runs on EVERY startup (id_bot() is the self-ID step), so it's a
- // live, high-probability latent freeze, not a hypothetical one. Routed
- // through the same thread-safe raw-power queue the others now use -
- // equal power both wheels is exactly what drive_raw_turn() takes
- // (despite the name; see its own call sites in imageCapture.c).
- drive_raw_turn(30, 30);			// Start forward motion to establish heading
-                                                // Will move for a few frames.
-  
+ // motor calls go through the drive thread so the socket is not shared
+ drive_raw_turn(30, 30); // Start forward motion to establish heading
+                         // Will move for a few frames.
+
  if (ai->st.selfID==1&&ai->st.self!=NULL)
   fprintf(stderr,"Successfully identified self blob at (%f,%f)\n",ai->st.self->cx,ai->st.self->cy);
  if (ai->st.oppID==1&&ai->st.opp!=NULL)
@@ -601,7 +551,7 @@ void id_bot(struct RoboAI *ai, struct blob *blobs)
  {
   ai->st.state+=1;
   stepID=0;
-  drive_raw_stop(0); // see drive_raw_turn() call above, same fix
+  drive_raw_stop(0);
  }
  else if (stepID>=1) stepID=0;
 
@@ -654,39 +604,39 @@ int setupAI(int mode, int own_col, struct RoboAI *ai)
 	ai->st.state=0;
 	}
 
- drive_raw_stop(0);			// Stop bot, (see drive_raw_turn()'s call site comment above)
- ai->runAI = AI_main;		// and initialize all remaining AI data
- ai->calibrate = AI_calibrate;
- ai->st.ball=NULL;
- ai->st.self=NULL;
- ai->st.opp=NULL;
- ai->st.side=0;
- ai->st.botCol=own_col;
- ai->st.old_bcx=0;
- ai->st.old_bcy=0;
- ai->st.old_scx=0;
- ai->st.old_scy=0;
- ai->st.old_ocx=0;
- ai->st.old_ocy=0;
- ai->st.bvx=0;
- ai->st.bvy=0;
- ai->st.svx=0;
- ai->st.svy=0;
- ai->st.ovx=0;
- ai->st.ovy=0;
- ai->st.sdx=0;
- ai->st.sdy=0;
- ai->st.odx=0;
- ai->st.ody=0;
- ai->st.bdx=0;
- ai->st.bdy=0;
- ai->st.selfID=0;
- ai->st.oppID=0;
- ai->st.ballID=0;
- ai->DPhead=NULL;
- fprintf(stderr,"Initialized!\n");
+        drive_raw_stop(0);   // Stop bot,
+        ai->runAI = AI_main; // and initialize all remaining AI data
+        ai->calibrate = AI_calibrate;
+        ai->st.ball = NULL;
+        ai->st.self = NULL;
+        ai->st.opp = NULL;
+        ai->st.side = 0;
+        ai->st.botCol = own_col;
+        ai->st.old_bcx = 0;
+        ai->st.old_bcy = 0;
+        ai->st.old_scx = 0;
+        ai->st.old_scy = 0;
+        ai->st.old_ocx = 0;
+        ai->st.old_ocy = 0;
+        ai->st.bvx = 0;
+        ai->st.bvy = 0;
+        ai->st.svx = 0;
+        ai->st.svy = 0;
+        ai->st.ovx = 0;
+        ai->st.ovy = 0;
+        ai->st.sdx = 0;
+        ai->st.sdy = 0;
+        ai->st.odx = 0;
+        ai->st.ody = 0;
+        ai->st.bdx = 0;
+        ai->st.bdy = 0;
+        ai->st.selfID = 0;
+        ai->st.oppID = 0;
+        ai->st.ballID = 0;
+        ai->DPhead = NULL;
+        fprintf(stderr, "Initialized!\n");
 
- return(1);
+        return (1);
 }
 
 void AI_calibrate(struct RoboAI *ai, struct blob *blobs)
@@ -698,123 +648,6 @@ void AI_calibrate(struct RoboAI *ai, struct blob *blobs)
  // to do the calibration (i.e. you DON'T need to add anything more
  // in this function).
  track_agents(ai,blobs);
-}
-
-
-/**************************************************************************
- * DIAGNOSTIC ONLY - not a graded AI mode. Built 2026-12-03 to answer a
- * live question with real numbers instead of guessing: skill_face's
- * turn_burst always pulses at a fixed, aggressive TURN_PULSE_W_RADPS
- * (9.6 rad/s) regardless of error size, which was found to cause
- * imprecise final alignment (a 0.03s minimum pulse at that rate is still
- * ~16.5deg of rotation - too coarse to correct a small residual error
- * without overshooting). The open question: is a slower, continuous
- * turn actually viable, or does it just fail to overcome static friction
- * from a dead stop? This sweeps a range of fixed power levels, each from
- * a confirmed-stationary start, and measures TWO numbers per level:
- *   - rotation_at_cutoff: how far it turned by the instant power was cut
- *     (0 or near-0 here means that power never broke static friction at
- *     all - this is the real floor, not a guess from one bench number)
- *   - rotation_final - rotation_at_cutoff ("coast"): how much FURTHER it
- *     kept turning after power was cut (this is the overshoot a slower,
- *     continuous "turn until on target, then stop" approach would have
- *     to live with - smaller coast at lower power directly supports or
- *     refutes using a slower rate for fine alignment).
- * Swaps in for AI_main entirely (see imageCaptureStartup()'s hook, right
- * after setupAI()) - enabled via ROBOSOCCER_CALIB_TURN=1. Prints each
- * trial's result directly to stderr (visible live, no log-digging
- * needed) and also logs through the normal world.log pipeline (ai_mode
- * marker 900, state 900+phase) tagged with the commanded power in the
- * logged motion.v field, for later cross-checking against raw_self if a
- * printed number looks off.
- * ************************************************************************/
-static const int CALIB_POWERS[] = {20, 30, 40, 50, 60, 70, 80, 90, 100};
-#define CALIB_N_POWERS ((int)(sizeof(CALIB_POWERS) / sizeof(CALIB_POWERS[0])))
-#define CALIB_PULSE_S   0.4   // fixed burst duration, same for every power level
-#define CALIB_SETTLE_S  1.2   // long enough to fully observe any coast-to-stop
-#define CALIB_PAUSE_S   1.0   // idle time before each trial, confirms truly at rest
-
-void AI_calib_turn_sweep(struct RoboAI *ai, struct blob *blobs, void *state)
-{
-    (void)state;
-    extern int sx, sy;
-    track_agents(ai, blobs);
-    World world;
-    double now = maintenant();
-    world_from_ai(ai, sx, sy, now, &world);
-
-    static int phase = 0;        // 0=pause/at-rest, 1=pulsing, 2=settling, 3=done
-    static int idx = 0;
-    static double phase_t0 = -1;
-    static double baseline_deg = 0;
-    static double cutoff_deg = 0;
-    static int have_baseline = 0;
-
-    Motion motion = {0, 0};
-
-    if (phase == 3 || !world.self.valid) {
-        drive_raw_stop(0);
-        WORLD_LOG_FRAME(ai, 0, 900, 900 + phase, &world, motion,
-                         (Vec2){0, 0}, (Vec2){0, 0}, (Vec2){0, 0}, (Vec2){0, 0}, 0, 0);
-        return;
-    }
-
-    if (!have_baseline) {
-        baseline_deg = rad_to_deg(angle_of(world.self.heading));
-        have_baseline = 1;
-        phase_t0 = now;
-        fprintf(stderr, "[CALIB] trial %d/%d: power=%d baseline_heading=%.1fdeg\n",
-                idx + 1, CALIB_N_POWERS, CALIB_POWERS[idx], baseline_deg);
-    }
-
-    double elapsed = now - phase_t0;
-    int power = CALIB_POWERS[idx];
-
-    if (phase == 0) {
-        drive_raw_stop(0);
-        if (elapsed >= CALIB_PAUSE_S) {
-            phase = 1;
-            phase_t0 = now;
-            // Re-anchor right before the pulse - any residual drift
-            // during the pause shouldn't count against this trial.
-            baseline_deg = rad_to_deg(angle_of(world.self.heading));
-        }
-    } else if (phase == 1) {
-        drive_raw_turn(power, -power);
-        if (elapsed >= CALIB_PULSE_S) {
-            drive_raw_stop(0);
-            cutoff_deg = rad_to_deg(angle_of(world.self.heading));
-            double rot_at_cutoff = rad_to_deg(angle_diff_rad(deg_to_rad(cutoff_deg), deg_to_rad(baseline_deg)));
-            fprintf(stderr, "[CALIB] power=%d rotation_at_cutoff=%.1fdeg\n", power, rot_at_cutoff);
-            phase = 2;
-            phase_t0 = now;
-        }
-    } else if (phase == 2) {
-        drive_raw_stop(0);
-        if (elapsed >= CALIB_SETTLE_S) {
-            double final_deg = rad_to_deg(angle_of(world.self.heading));
-            double rot_at_cutoff = rad_to_deg(angle_diff_rad(deg_to_rad(cutoff_deg), deg_to_rad(baseline_deg)));
-            double rot_final = rad_to_deg(angle_diff_rad(deg_to_rad(final_deg), deg_to_rad(baseline_deg)));
-            double coast = rot_final - rot_at_cutoff;
-            fprintf(stderr,
-                "[CALIB] RESULT power=%d rotation_at_cutoff=%.1fdeg rotation_final=%.1fdeg coast=%.1fdeg%s\n",
-                power, rot_at_cutoff, rot_final, coast,
-                (fabs(rot_final) < 3.0) ? "   <<< DID NOT BREAK STATIC FRICTION" : "");
-            idx++;
-            have_baseline = 0;
-            if (idx >= CALIB_N_POWERS) {
-                phase = 3;
-                fprintf(stderr, "[CALIB] sweep complete.\n");
-            } else {
-                phase = 0;
-                phase_t0 = now;
-            }
-        }
-    }
-
-    motion.v = power;
-    WORLD_LOG_FRAME(ai, 0, 900, 900 + phase, &world, motion,
-                     (Vec2){0, 0}, (Vec2){0, 0}, (Vec2){0, 0}, (Vec2){0, 0}, 0, 0);
 }
 
 
@@ -914,58 +747,31 @@ void AI_main(struct RoboAI *ai, struct blob *blobs, void *state)
 
   id_bot(ai,blobs);
 
-  // Log every frame spent here too, not just once a mode's adapter takes
-  // over post-self-ID - otherwise a self-ID that never completes (camera
-  // trouble, bad colour calibration, bot not in frame) leaves NO log file
-  // at all, with nothing to show afterwards but "it didn't work" and no
-  // way to tell why. World/Motion/staging/aim are all placeholders here
-  // (nothing has been decided yet); ai->st.state itself (0/100/200 = still
-  // trying, anything else = id_bot() just succeeded this frame) is the
-  // useful part.
+  // log self identification too so a failed one leaves something to look at
   {
-      World self_id_world;
-      double now = maintenant();
-      world_from_ai(ai, sx, sy, now, &self_id_world);
-      Motion no_motion = {0, 0};
-      Vec2 zero = {0, 0};
-      WORLD_LOG_FRAME(ai, botCol, AIMode, ai->st.state, &self_id_world,
-                       no_motion, zero, zero, zero, zero, 0, 0);
+   World self_id_world;
+   double now = maintenant();
+   world_from_ai(ai, sx, sy, now, &self_id_world);
+   Motion no_motion = {0, 0};
+   Vec2 zero = {0, 0};
+   WORLD_LOG_FRAME(ai, botCol, AIMode, ai->st.state, &self_id_world, no_motion, zero, zero);
   }
 
   if ((ai->st.state%100)!=0)	  // The id_bot() routine will change the AI state to initial state + 1
   {				                 // if robot identification is successful.
-      
-   // Real-hardware finding, 2026-12-03: this hardcoded 512 silently
-   // assumed a specific capture width (half of 1024) that has nothing to
-   // do with sx, the ACTUAL negotiated webcam width (imageCaptureStartup
-   // requests 1280, but V4L2 can snap to whatever the device actually
-   // supports - sx is set from webcam->width, not the request). Any self-
-   // ID landing with cx in the gap between the true centre (sx/2) and the
-   // old fixed 512 would get assigned the WRONG side, silently flipping
-   // own_goal/their_goal for the whole match - a plausible, concrete
-   // explanation for "shot at the wrong goal" that has nothing to do with
-   // the steering/approach logic at all. Not inside id_bot() (that
-   // function itself is untouched) - this is AI_main()'s own dispatch
-   // code right after it, already established as fair game this session.
-   if (ai->st.self->cx>=sx/2.0) ai->st.side=1; else ai->st.side=0;         // This sets the side the bot thinks as its own side 0->left, 1->right
-   // ROBOSOCCER_SIDE=0/1 override, 2026-12-03: "own side" above is ENTIRELY
-   // relative to wherever self happened to be standing at self-ID time -
-   // there is no absolute notion of "the left goal" anywhere in this
-   // codebase, confirmed directly: push_dir was consistently +x (attacking
-   // x=116) on every test today where self started left-of-centre, and
-   // consistently -x (attacking x=0) on the one test where self started
-   // right-of-centre - both internally consistent, neither a bug, but
-   // easy to get backwards between test runs when repositioning by hand.
-   // This lets a real match explicitly pin which side is "theirs",
-   // bypassing the position heuristic entirely, instead of relying on
-   // remembering which half self was standing in.
+
+   // split on the real image width
+   if (ai->st.self->cx >= sx / 2.0)
+    ai->st.side = 1;
+   else
+    ai->st.side = 0; // This sets the side the bot thinks as its own side 0->left, 1->right
+   // an env var can force which side is ours
    {
-       const char *side_env = getenv("ROBOSOCCER_SIDE");
-       if (side_env && (side_env[0] == '0' || side_env[0] == '1'))
-           ai->st.side = side_env[0] - '0';
+    const char *side_env = getenv("ROBOSOCCER_SIDE");
+    if (side_env && (side_env[0] == '0' || side_env[0] == '1')) ai->st.side = side_env[0] - '0';
    }
-   drive_raw_stop(0); // see drive_raw_turn()'s call site comment above
-   
+   drive_raw_stop(0);
+
    fprintf(stderr,"Self-ID complete. Current position: (%f,%f), current heading: [%f, %f], blob direction=[%f, %f], AI state=%d\n",ai->st.self->cx,ai->st.self->cy,ai->st.smx,ai->st.smy,ai->st.sdx,ai->st.sdy,ai->st.state);
    
    if (ai->st.self!=NULL)
@@ -983,25 +789,7 @@ void AI_main(struct RoboAI *ai, struct blob *blobs, void *state)
        }
        old_dx=ai->st.sdx;
        old_dy=ai->st.sdy;
-       // The flip right above only touches ai->st.sdx/sdy, which
-       // track_agents() recomputes fresh from the raw blob every frame
-       // anyway (so it has no lasting effect past this exact instant),
-       // and never reaches fix_heading_sign()'s own persistent sign
-       // state in perception.c (a separate file, already evaluated for
-       // THIS frame's world_from_ai() call above, from the un-corrected
-       // value) - found 2026-12-03, a real match where self drove a
-       // perfectly straight, unambiguous line yet stayed 180deg backward
-       // from its real motion the entire time, with no internal
-       // discontinuity anywhere for the normal per-frame correction to
-       // ever catch, because the two failure modes compound: self-ID
-       // provides at most ~4 usable frames, short of
-       // HEADING_FLIP_CONFIRM_FRAMES (5), for fix_heading_sign()'s own
-       // slow debounce to correct a bad first guess, AND this exact
-       // check - clearly meant to be the real fix for that - doesn't
-       // actually reach the state that matters. Force it directly, using
-       // the now-corrected (post-flip-if-needed) sdx/sdy - a REAL
-       // position-delta-verified direction, not a single ambiguous
-       // blob-shape guess.
+       // give perception the checked heading so it starts with the right sign
        perception_force_self_heading((Vec2){ai->st.sdx, ai->st.sdy});
    }
   
@@ -1044,13 +832,13 @@ void AI_main(struct RoboAI *ai, struct blob *blobs, void *state)
    the bot is supposed to be doing.
   *****************************************************************************/
   if (ai->st.state >= 101 && ai->st.state < 200)
-    mode_penalty_step(ai, blobs);
+   mode_penalty_step(ai, blobs);
   else if (ai->st.state >= 201 && ai->st.state < 300)
-    mode_chase_step(ai, blobs);
+   mode_chase_step(ai, blobs);
   else if (ai->st.state >= 1 && ai->st.state < 100)
-    mode_soccer_step(ai, blobs);
-//  fprintf(stderr,"Just trackin'!\n");	// bot, opponent, and ball.
-//  track_agents(ai,blobs);		// Currently, does nothing but endlessly track
+   mode_soccer_step(ai, blobs);
+  //  fprintf(stderr,"Just trackin'!\n");	// bot, opponent, and ball.
+  //  track_agents(ai,blobs);		// Currently, does nothing but endlessly track
  }
 
 }

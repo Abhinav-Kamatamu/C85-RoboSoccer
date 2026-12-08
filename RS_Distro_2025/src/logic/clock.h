@@ -1,14 +1,10 @@
-/***************************************************
- CSC C85 RoboSoccer clock helper
-***************************************************/
+// monotonic time in seconds
 
 #ifndef LOGIC_CLOCK_H
 #define LOGIC_CLOCK_H
 
 #include <time.h>
 
-// What's the damn time
-// is static inline because it's declared and defined in this .h file
 static inline double maintenant(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);

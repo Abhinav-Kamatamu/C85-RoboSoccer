@@ -1,17 +1,5 @@
-/***************************************************
- CSC C85 RoboSoccer; bench-test
+// small hardware checks, run it with no arguments to see them
 
- Build (from src/):
-   gcc -O3 -g bench_test.c API/btcomm.c -lbluetooth -o bench_test
- Run:
-   ./bench_test                                   # prints usage
-   ./bench_test AA:BB:CC:DD:EE:FF drive 30 3       # drive straight, power 30, 3s
-   ./bench_test AA:BB:CC:DD:EE:FF turn 30 3        # spin in place, power 30, 3s
-   ./bench_test AA:BB:CC:DD:EE:FF drivespeed 30 3  # same as drive, but regulated speed
-   ./bench_test AA:BB:CC:DD:EE:FF turnspeed 30 3   # same as turn, but regulated speed
-   ./bench_test AA:BB:CC:DD:EE:FF stop 1           # BT_all_stop(brake=1)
-   ./bench_test AA:BB:CC:DD:EE:FF latency 100      # time 100 BT_drive calls (test 1)
-***************************************************/
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,7 +9,7 @@
 #include <termios.h>
 #include <math.h>
 #include "API/btcomm.h"
-#include "logic/config.h"
+#include "logic/ai_config.h"
 #include "logic/clock.h"
 
 #define LEFT_MOTOR  MOTOR_A
@@ -184,13 +172,9 @@ int main(int argc, char **argv) {
 
     } else if (strcmp(cmd, "battery") == 0) {
         double volts = 0;
-        int pct = 0;
         int rv = BT_read_battery_voltage(&volts);
-        int rp = BT_read_battery_pct(&pct);
         if (rv == 0) fprintf(stderr, "[bench_test] battery voltage: %.2fV\n", volts);
         else fprintf(stderr, "[bench_test] BT_read_battery_voltage() failed\n");
-        if (rp == 0) fprintf(stderr, "[bench_test] battery level: %d%%\n", pct);
-        else fprintf(stderr, "[bench_test] BT_read_battery_pct() failed\n");
 
     } else if (strcmp(cmd, "latency") == 0) {
         int n = argc >= 4 ? atoi(argv[3]) : 100;

@@ -540,7 +540,11 @@ void rgb2hsv(double R, double G, double B, double *Hu, double *S, double *V)
   if (R>G&&R>B) *V=R; else if (G>B) *V=G; else *V=B;
   if (R<G&&R<B) C=((*V)-R); else if (G<B) C=((*V)-G); else C=((*V)-B); 
   if (C==0) *Hu=0;      // Actually it is undefined, but this should never be allowed to happen
-  else if (*V==R) {*Hu=(G-B)/C; if (*Hu<0) *Hu=6.0+(*Hu);}   // 2026-12-04: was 6.0-(*Hu), which MIRRORED hues 300-360 deg onto 0-60 (magenta/pink read as the ball's 60 deg yellow)
+  else if (*V == R)
+  {
+   *Hu = (G - B) / C;
+   if (*Hu < 0) *Hu = 6.0 + (*Hu);
+  } // the old formula mirrored pink hues onto orange
   else if (*V==G) *Hu=((B-R)/C)+2.0;
   else *Hu=((R-G)/C)+4.0;
   *Hu=(*Hu)*60;
@@ -1268,89 +1272,98 @@ int writePPM(const char *name, struct image *im)
  return(1);
 }
 
-// libjpeg's default error manager calls exit() on a bad frame - not
-// acceptable from inside the capture loop of a running match. This jumps
-// back out instead, same pattern libjpeg's own example.c uses.
-struct jpegWriteErr {
-    struct jpeg_error_mgr pub;
-    jmp_buf setjmp_buffer;
+// libjpeg exits the program on a bad frame by default, so jump back instead
+struct jpegWriteErr
+{
+ struct jpeg_error_mgr pub;
+ jmp_buf setjmp_buffer;
 };
 static void jpegWriteErrorExit(j_common_ptr cinfo)
 {
-    struct jpegWriteErr *err=(struct jpegWriteErr *)cinfo->err;
-    char msg[JMSG_LENGTH_MAX];
-    (*cinfo->err->format_message)(cinfo,msg);
-    fprintf(stderr,"writeJPEG(): libjpeg error: %s\n",msg);
-    longjmp(err->setjmp_buffer,1);
+ struct jpegWriteErr *err = (struct jpegWriteErr *)cinfo->err;
+ char msg[JMSG_LENGTH_MAX];
+ (*cinfo->err->format_message)(cinfo, msg);
+ fprintf(stderr, "writeJPEG(): libjpeg error: %s\n", msg);
+ longjmp(err->setjmp_buffer, 1);
 }
 
 int writeJPEG(const char *name, struct image *im, int quality)
 {
- // Writes out a real, compressed .jpg using libjpeg (this codebase's own
- // MJPEG decoder in utils.c has no encode side). Same [0,255]-range
- // assumption and planar-to-interleaved conversion as writePPM().
+ // write a compressed jpg
  unsigned char *tmp;
  struct image *image;
- int i,j,ly;
+ int i, j, ly;
  FILE *f;
 
- if (im->nlayers!=3)
+ if (im->nlayers != 3)
  {
-  image=newImage(im->sx,im->sy,3);
-  memcpy(image->layers[0],im->layers[0],im->sx*im->sy*sizeof(double));
-  memcpy(image->layers[1],im->layers[0],im->sx*im->sy*sizeof(double));
-  memcpy(image->layers[2],im->layers[0],im->sx*im->sy*sizeof(double));
+  image = newImage(im->sx, im->sy, 3);
+  memcpy(image->layers[0], im->layers[0], im->sx * im->sy * sizeof(double));
+  memcpy(image->layers[1], im->layers[0], im->sx * im->sy * sizeof(double));
+  memcpy(image->layers[2], im->layers[0], im->sx * im->sy * sizeof(double));
  }
- else image=copyImage(im);
+ else
+  image = copyImage(im);
 
- f=fopen(name,"wb");
- if (!f){fprintf(stderr,"writeJPEG(): Unable to create output file %s\n",name);deleteImage(image);return(0);}
+ f = fopen(name, "wb");
+ if (!f)
+ {
+  fprintf(stderr, "writeJPEG(): Unable to create output file %s\n", name);
+  deleteImage(image);
+  return (0);
+ }
 
- tmp=(unsigned char *)calloc(image->sx*image->sy*3,sizeof(unsigned char));
- if (!tmp){fprintf(stderr,"writeJPEG(): Unable to allocate memory for uint8 image data\n");fclose(f);deleteImage(image);return(0);}
+ tmp = (unsigned char *)calloc(image->sx * image->sy * 3, sizeof(unsigned char));
+ if (!tmp)
+ {
+  fprintf(stderr, "writeJPEG(): Unable to allocate memory for uint8 image data\n");
+  fclose(f);
+  deleteImage(image);
+  return (0);
+ }
 
- for (ly=0; ly<3; ly++)
-  for (j=0;j<image->sy;j++)
-   for (i=0;i<image->sx;i++)
+ for (ly = 0; ly < 3; ly++)
+  for (j = 0; j < image->sy; j++)
+   for (i = 0; i < image->sx; i++)
    {
-    if (*(image->layers[ly]+i+(j*image->sx))<.000001) *(image->layers[ly]+i+(j*image->sx))=0;
-    if (*(image->layers[ly]+i+(j*image->sx))>254.999999) *(image->layers[ly]+i+(j*image->sx))=255.0;
+    if (*(image->layers[ly] + i + (j * image->sx)) < .000001) *(image->layers[ly] + i + (j * image->sx)) = 0;
+    if (*(image->layers[ly] + i + (j * image->sx)) > 254.999999) *(image->layers[ly] + i + (j * image->sx)) = 255.0;
    }
 
- for (ly=0; ly<3; ly++)
-  for (j=0;j<image->sy;j++)
-   for (i=0;i<image->sx;i++)
-    *(tmp+((i+(j*image->sx))*3)+ly)=(unsigned char)((*(image->layers[ly]+i+(j*image->sx))));
+ for (ly = 0; ly < 3; ly++)
+  for (j = 0; j < image->sy; j++)
+   for (i = 0; i < image->sx; i++)
+    *(tmp + ((i + (j * image->sx)) * 3) + ly) = (unsigned char)((*(image->layers[ly] + i + (j * image->sx))));
 
  struct jpeg_compress_struct cinfo;
  struct jpegWriteErr jerr;
- cinfo.err=jpeg_std_error(&jerr.pub);
- jerr.pub.error_exit=jpegWriteErrorExit;
- if (setjmp(jerr.setjmp_buffer)) {
-     // libjpeg jumped back here after a failure - cinfo may be partially
-     // set up, but jpeg_destroy_compress() is safe to call regardless.
-     jpeg_destroy_compress(&cinfo);
-     fclose(f);
-     free(tmp);
-     deleteImage(image);
-     return(0);
+ cinfo.err = jpeg_std_error(&jerr.pub);
+ jerr.pub.error_exit = jpegWriteErrorExit;
+ if (setjmp(jerr.setjmp_buffer))
+ {
+  jpeg_destroy_compress(&cinfo);
+  fclose(f);
+  free(tmp);
+  deleteImage(image);
+  return (0);
  }
 
  jpeg_create_compress(&cinfo);
- jpeg_stdio_dest(&cinfo,f);
- cinfo.image_width=image->sx;
- cinfo.image_height=image->sy;
- cinfo.input_components=3;
- cinfo.in_color_space=JCS_RGB;
+ jpeg_stdio_dest(&cinfo, f);
+ cinfo.image_width = image->sx;
+ cinfo.image_height = image->sy;
+ cinfo.input_components = 3;
+ cinfo.in_color_space = JCS_RGB;
  jpeg_set_defaults(&cinfo);
- jpeg_set_quality(&cinfo,quality,TRUE);
- jpeg_start_compress(&cinfo,TRUE);
+ jpeg_set_quality(&cinfo, quality, TRUE);
+ jpeg_start_compress(&cinfo, TRUE);
 
  JSAMPROW row_pointer[1];
- int row_stride=image->sx*3;
- while (cinfo.next_scanline<cinfo.image_height) {
-     row_pointer[0]=&tmp[cinfo.next_scanline*row_stride];
-     jpeg_write_scanlines(&cinfo,row_pointer,1);
+ int row_stride = image->sx * 3;
+ while (cinfo.next_scanline < cinfo.image_height)
+ {
+  row_pointer[0] = &tmp[cinfo.next_scanline * row_stride];
+  jpeg_write_scanlines(&cinfo, row_pointer, 1);
  }
 
  jpeg_finish_compress(&cinfo);
@@ -1360,7 +1373,5 @@ int writeJPEG(const char *name, struct image *im, int quality)
  free(tmp);
  deleteImage(image);
 
- return(1);
+ return (1);
 }
-
-

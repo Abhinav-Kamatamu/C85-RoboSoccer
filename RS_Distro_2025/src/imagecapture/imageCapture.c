@@ -46,7 +46,7 @@
 #include "imageCapture.h"
 #include "svdDynamic.h"
 #include "../roboAI.h"
-#include "../logic/drive.h" // drive_raw_turn/drive_raw_stop - see their own comment
+#include "../logic/drive.h" // motor calls go through the drive thread
 #include <time.h>
 #include <string.h>
 #include <math.h>
@@ -54,13 +54,6 @@
 #include <sys/types.h>
 #include "camConfig.h"
 #include "calstats.h"
-extern void drive_get_bt_stats(unsigned *calls, unsigned *overwritten, double *avg_ms, double *max_ms);
-#ifdef _OPENMP
-#include <omp.h>
-  #define OPENMP_THREADS omp_get_max_threads()
-#else
-  #define OPENMP_THREADS   1
-#endif
 
 //#define __DEBUG
 #define MIN_BLOB_SIZE 500         // Minimum blob size allowed by blobDetect2()
@@ -74,15 +67,11 @@ int sx,sy;		          // Image size - set by the webcam init function
 char line[1024];
 int heightAdj=1;                  // Perspective adjustment, toggle on'off with '1' in the U.I.
 
-// Sideways half of the perspective (parallax) correction. The jersey is above the floor, so the camera sees it pushed AWAY from the point on the floor under the camera; the offset
-// calibration ('z','x','x') measures that push only vertically, as a straight line in y: adj(py) = kappa*(c_y - py). The push is radial, so the same kappa also pulls the jersey toward
-// c_x sideways: px_true = px + kappa*(c_x - px). c_x is taken as the middle of the rectified image (an error of 100 px in c_x costs ~0.5 cm, kappa is only 0.03-0.05). 2026-12-05;
-// env ROBOSOCCER_PARALLAX_X=0 switches it off. Implausible kappa (bad calibration) = no sideways correction.
+// the jersey sits above the floor, so also correct the sideways shift
 static double parallax_x_adjust(double kappa, double px)
 {
- static int on=-1; if (on<0) { const char *e=getenv("ROBOSOCCER_PARALLAX_X"); on=!(e&&e[0]=='0'); }
- if (!on||!(kappa>0.005&&kappa<0.15)) return 0.0;
- return kappa*((sx/2.0)-px);
+ if (!(kappa > 0.005 && kappa < 0.15)) return 0.0;
+ return kappa * ((sx / 2.0) - px);
 }
 
 // Webcam image data and processed image components
@@ -103,32 +92,27 @@ double Mrgb[4][3];                    // Corresponding reference RGB values
 double mcx,mcy;				          // Crosshair x and y
 int cornerIdx;				          // Index for manual corner selection
 int colourIdx;                        // Index for blob colour calibration
-double bgThresh=700;			      // Background subtract threshold (2026-12-05: was 2500; carpet noise after the shadow normalisation is dd 99.9% = 100-260, max 500, while a pale ball (S 0.31) only reaches dd ~1000, so 2500 erased it)
+double bgThresh = 700;                // lower than before so a pale ball is not erased
 double colThresh=.5;			      // Saturation threshold
 double colAngThresh=.975;		      // Colour angle threshold
 
-
-// Which colour-calibration file to load/save ('g'/'c'). Lets us keep
-// several named calibrations (colours_labroom.dat, colours_home.dat, ...)
-// for different lighting instead of recalibrating every session. Pass
-// the filename as roboSoccer's optional 5th argument; defaults to
-// colours.dat if not given.
-char coloursFile[256]="colours.dat";
+// calibration file can be chosen on the command line
+char coloursFile[256] = "colours.dat";
 static double cal_sat[4], cal_satlo[4], cal_sd[4];
-static double colClassDelta[3]={0,0,0};   // per-object extra saturation requirement above colThresh (vivid jerseys keep a high bar, the paler ball a low one); 2026-12-04   // per-colour stats from the last calibration (diagnostics + automatic thresholds)
+static double colClassDelta[3] = {0, 0, 0}; // extra saturation each colour needs, the ball is paler than the jerseys
 static void save_colours(void)
 {
- // colours.dat layout (unchanged since the starter): 4 hues, 4x3 RGB, bgThresh, colAngThresh, colThresh; then (2026-12-04) a version marker (2.0 = hue convention fixed, 3.0 = also followed by 3 per-colour saturation deltas)
- FILE *f=fopen(coloursFile,"w");
+ // same layout as the starter plus a version number and the extra saturation
+ FILE *f = fopen(coloursFile, "w");
  if (!f) return;
- double marker=3.0;
- fwrite(&Mhues[0],4*sizeof(double),1,f);
- fwrite(&Mrgb[0][0],4*3*sizeof(double),1,f);
- fwrite(&bgThresh,sizeof(double),1,f);
- fwrite(&colAngThresh,sizeof(double),1,f);
- fwrite(&colThresh,sizeof(double),1,f);
- fwrite(&marker,sizeof(double),1,f);
- fwrite(&colClassDelta[0],3*sizeof(double),1,f);
+ double marker = 3.0;
+ fwrite(&Mhues[0], 4 * sizeof(double), 1, f);
+ fwrite(&Mrgb[0][0], 4 * 3 * sizeof(double), 1, f);
+ fwrite(&bgThresh, sizeof(double), 1, f);
+ fwrite(&colAngThresh, sizeof(double), 1, f);
+ fwrite(&colThresh, sizeof(double), 1, f);
+ fwrite(&marker, sizeof(double), 1, f);
+ fwrite(&colClassDelta[0], 3 * sizeof(double), 1, f);
  fclose(f);
 }
 struct blob *blobs=NULL;		      // Blob list for the current frame * DO NOT USE THIS LIST *
@@ -149,145 +133,89 @@ double ref_Y[2];                                // Y reference coorditanes from 
 int got_Y=0;				                    // Got Y adjustment
 // ** END OF GLOBAL DATA DECLARATIONS ** //
 
-// ---- logItems-driven periodic snapshots (not part of the starter code) ----
-// bit0 = reserved, does nothing. positions_<col>_<mode>.log (world.log) is
-// NOT gated by this bitmask at all - it logs unconditionally, every frame,
-// including the self-ID phase before any mode is picked (see roboAI.c and
-// logic/perception.c's WORLD_LOG_FRAME/ENABLE_FRAME_LOG). Lost logs on a
-// real run were the cause of a very bad night; this is deliberately NOT
-// something a CLI arg can accidentally disable again.
-// bit1 = annotated/processed frames - the same red/blue/ball/bbox overlay
-// shown live in the display window during a run, periodically saved to
-// disk. Implemented alongside LOGITEMS_CAMERA below (previously a no-op -
-// fixed because world.log alone doesn't show whether detection/tracking
-// actually looked right, only where the AI believed things were; a wrong
-// colour threshold or a missed blob is visible in this image and invisible
-// in the position log).
-// bit2 = raw camera frames, periodically, for later opponent-dimension
-// scouting from the footage (position logs only have blob centroids, not
-// what the opponent actually looks like).
-#define LOGITEMS_WORLD     0x1  // unused - kept so old invocations with this bit set still work
+// the last argument picks what to record, camera frames or the annotated view
+#define LOGITEMS_WORLD 0x1
 #define LOGITEMS_ANNOTATED 0x2
-#define LOGITEMS_CAMERA    0x4
-// One snapshot every this many seconds, not every frame. Back to 1s: now
-// that this saves the camera's own real (small) JPEG bytes instead of an
-// uncompressed PPM, storage isn't the constraint it was - 1s gives enough
-// samples to trace the opponent's movement by eye, not just its size.
+#define LOGITEMS_CAMERA 0x4
+// one snapshot per second is enough
 #define CAMERA_SNAPSHOT_PERIOD_S 1.0
 static int g_log_items = 0;
 static char g_log_dir[256] = "";
 
-// ---- calibration crosshair speed-up (not part of the starter code) ----
-// Tab, held, makes WASD corner-calibration jumps CALIB_TAB_STEP px
-// instead of 1 (plain) or 5 (Shift) - calibrating all 4 corners inside a
-// demo's 2-minute setup window needs bigger jumps than Shift alone.
-// GLUT's normal keyboard callback has no concept of "held" for a key
-// that isn't Shift/Ctrl/Alt, so this is tracked explicitly via
-// glutKeyboardUpFunc (kbUpHandler), not glutGetModifiers().
+// holding tab moves the calibration cross faster
 #define CALIB_TAB_STEP 25
 static int g_tab_held = 0;
-void kbUpHandler(unsigned char key, int x, int y) {
-    (void)x; (void)y;
-    if (key == '\t') g_tab_held = 0;
+void kbUpHandler(unsigned char key, int x, int y)
+{
+ (void)x;
+ (void)y;
+ if (key == '\t') g_tab_held = 0;
 }
 
-// Minimal recursive mkdir -- creates each path segment that doesn't
-// already exist. EEXIST on a segment that's already there is fine.
-static void mkdir_p(const char *path) {
-    char tmp[256];
-    strncpy(tmp, path, sizeof(tmp) - 1);
-    tmp[sizeof(tmp) - 1] = 0;
-    for (char *p = tmp + 1; *p; p++) {
-        if (*p == '/') {
-            *p = 0;
-            mkdir(tmp, 0755);
-            *p = '/';
-        }
-    }
-    mkdir(tmp, 0755);
+static void mkdir_p(const char *path)
+{
+ char tmp[256];
+ strncpy(tmp, path, sizeof(tmp) - 1);
+ tmp[sizeof(tmp) - 1] = 0;
+ for (char *p = tmp + 1; *p; p++)
+ {
+  if (*p == '/')
+  {
+   *p = 0;
+   mkdir(tmp, 0755);
+   *p = '/';
+  }
+ }
+ mkdir(tmp, 0755);
 }
 
-// This run's .local/logs/<timestamp> directory - set unconditionally in
-// imageCaptureStartup(), before any frame is processed. Used by
-// logic/perception.c so world.log lands next to this run's camera frames
-// instead of in the process's working directory.
-const char *log_dir_get(void) {
-    return g_log_dir;
+// folder for this run so the logs sit next to the frames
+const char *log_dir_get(void)
+{
+ return g_log_dir;
 }
 
 /*********************************************************************
 Image processing setup and frame processing loop
 **********************************************************************/
-int imageCaptureStartup(char *devName, int rx, int ry, int own_col, int AI_mode, const char *coloursCalFile, int logItems)
+int imageCaptureStartup(char *devName, int rx, int ry, int own_col, int AI_mode, const char *coloursCalFile,
+                        int logItems)
 {
- ///////////////////////////////////////////////////////////////////////////////////
- //
- // This is the entry point for the image processing code. It is called by
- // roboSoccer.c
- //
- // Input args:
- //	- devName: Linux device name for the webcam, usually /dev/video0, or /dev/video1
- //	- rx, ry: Requested image resolution, typically 720, 1280
- //	- own_col: Color of the bot controlled by this program (passed on from command line)
- //	- AI_mode: Penalties, Follow the Ball, or Robo-Soccer (passed on from command line)
- //	- coloursCalFile: NULL for colours.dat, or a specific calibration file to use instead
- // - logItems: 0 if you don't want any logging. last bit set if you want .log file, 2nd last
- //             bit set if you want to record frames from the display that shows during the game
- //             (red, blue, ball, bounding box), third last bit set if you want to record frames
- //             from the actual camera. All files stored in
- //             .local/logs/<timestamp>/{world.log, processed/<timestamp>.jpg camera/<timestamp>.jpg }
- //             TODO: Make this NOT REDUCE 30fps and (hopefully) not use gigabytes of storage!
- //
- // This function performs the following tasks:
- //  - Initializes the webcam and opens the video input device
- //  - Sets up and opens an OpenGL window for image display
- //  - Initializes the AI data structure
- //  - Calls the image processing main loop
- //  
- // Returns:
- //     - Hopefully it doesn't! (glutMainLoop() exits without returning here)
- //	    - But, -1 if there is a problem initializing the video capture device
- //	      or setting up OpenGL
- //
- ///////////////////////////////////////////////////////////////////////////////////
  toggleProc=0;
  g_log_items = logItems;
- // One timestamped run directory per process, always created (not just
- // when LOGITEMS_CAMERA is set) - world.log lives here too now, so every
- // run's logging ends up under .local/logs/<timestamp>/ instead of
- // scattering positions_<col>_<mode>_<timestamp>.log files into the
- // source directory.
+ // one timestamped folder per run
  {
-     time_t t = time(NULL);
-     struct tm tm_now;
-     localtime_r(&t, &tm_now);
-     char stamp[64];
-     strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &tm_now);
-     snprintf(g_log_dir, sizeof(g_log_dir), ".local/logs/%s", stamp);
-     mkdir_p(g_log_dir);
+  time_t t = time(NULL);
+  struct tm tm_now;
+  localtime_r(&t, &tm_now);
+  char stamp[64];
+  strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &tm_now);
+  snprintf(g_log_dir, sizeof(g_log_dir), ".local/logs/%s", stamp);
+  mkdir_p(g_log_dir);
  }
- if (g_log_items & LOGITEMS_CAMERA) {
-     char camera_dir[300];
-     snprintf(camera_dir, sizeof(camera_dir), "%s/camera", g_log_dir);
-     mkdir_p(camera_dir);
-     fprintf(stderr, "[imageCapture] saving a camera snapshot every %.0fs to %s/\n",
-             CAMERA_SNAPSHOT_PERIOD_S, camera_dir);
+ if (g_log_items & LOGITEMS_CAMERA)
+ {
+  char camera_dir[300];
+  snprintf(camera_dir, sizeof(camera_dir), "%s/camera", g_log_dir);
+  mkdir_p(camera_dir);
+  fprintf(stderr, "[imageCapture] saving a camera snapshot every %.0fs to %s/\n", CAMERA_SNAPSHOT_PERIOD_S, camera_dir);
  }
- if (g_log_items & LOGITEMS_ANNOTATED) {
-     char processed_dir[300];
-     snprintf(processed_dir, sizeof(processed_dir), "%s/processed", g_log_dir);
-     mkdir_p(processed_dir);
-     fprintf(stderr, "[imageCapture] saving a processed/annotated snapshot every %.0fs to %s/\n",
-             CAMERA_SNAPSHOT_PERIOD_S, processed_dir);
+ if (g_log_items & LOGITEMS_ANNOTATED)
+ {
+  char processed_dir[300];
+  snprintf(processed_dir, sizeof(processed_dir), "%s/processed", g_log_dir);
+  mkdir_p(processed_dir);
+  fprintf(stderr, "[imageCapture] saving a processed/annotated snapshot every %.0fs to %s/\n", CAMERA_SNAPSHOT_PERIOD_S,
+          processed_dir);
  }
  AIMode=AI_mode;
  botCol=own_col;
- if (coloursCalFile!=NULL && coloursCalFile[0]!=0)
+ if (coloursCalFile != NULL && coloursCalFile[0] != 0)
  {
-  strncpy(coloursFile,coloursCalFile,sizeof(coloursFile)-1);
-  coloursFile[sizeof(coloursFile)-1]=0;
+  strncpy(coloursFile, coloursCalFile, sizeof(coloursFile) - 1);
+  coloursFile[sizeof(coloursFile) - 1] = 0;
  }
- fprintf(stderr,"Using colour calibration file: %s\n",coloursFile);
+ fprintf(stderr, "Using colour calibration file: %s\n", coloursFile);
 
  fprintf(stderr,"Camera initialization!\n");
  // Initialize the webcam
@@ -312,14 +240,6 @@ int imageCaptureStartup(char *devName, int rx, int ry, int own_col, int AI_mode,
  
  // Initialize the AI data structure with the requested mode
  setupAI(AIMode,botCol, &skynet);
- // DIAGNOSTIC ONLY - swaps in the automated turn-calibration sweep
- // instead of the real AI modes. See roboAI.c's AI_calib_turn_sweep()
- // for the full explanation. Still needs 't' pressed once to set
- // doAI=1 (same as normal operation) before it actually starts running.
- if (getenv("ROBOSOCCER_CALIB_TURN") && getenv("ROBOSOCCER_CALIB_TURN")[0] == '1') {
-     skynet.runAI = AI_calib_turn_sweep;
-     fprintf(stderr, "[CALIB] turn-calibration sweep active - press 't' to start.\n");
- }
  adj_Y[0][0]=-1e6;          
  adj_Y[0][1]=-1e6;
  adj_Y[1][0]=-1e6;
@@ -344,32 +264,12 @@ int imageCaptureStartup(char *devName, int rx, int ry, int own_col, int AI_mode,
  return 0;
 }
 
-// per-stage timing for the 'f' readout (printed with the frame budget)
-enum StagesEnum {
-  ST_BGSUB,
-  ST_UNWARP,
-  ST_BLOBS,
-  ST_AI,
-  ST_RENDER,
-  ST_DISPLAY,
-  ST_N // Number of states as last element in the enum
-};
-
-// Global time accumulator per stage
-static double g_stage_ms[ST_N];
-// Global debug variable, count for number of blobs
-static int g_dbg_nblobs = 0;
-// Global store of start time of a stage
-static double g_stage_t0;
-
-double stage_now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+static double now_ms(void)
+{
+ struct timespec t;
+ clock_gettime(CLOCK_MONOTONIC, &t);
+ return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
 }
-
-#define STAGE_BEGIN() (g_stage_t0 = stage_now_ms())
-#define STAGE_END(k) (g_stage_ms[k] += stage_now_ms() - g_stage_t0)
 
 void FrameGrabLoop(void)
 {
@@ -413,104 +313,122 @@ void FrameGrabLoop(void)
   ox=420;
   oy=1;
 
-  // Periodic raw-camera snapshot (LOGITEMS_CAMERA). Tracks an explicit
-  // next-snapshot time instead of a frame-count modulo, same reason as
-  // the sim_visual_demo.c debug-print fix earlier this project: a frame
-  // count only lines up with wall-clock seconds if the frame rate is
-  // exactly what you assumed.
-  if (g_log_items & LOGITEMS_CAMERA) {
-      static double next_snap_s = 0;
-      double now_s = stage_now_ms() / 1000.0;
-      if (now_s >= next_snap_s) {
-          next_snap_s = now_s + CAMERA_SNAPSHOT_PERIOD_S;
-          char fname[320];
-          // The camera already delivers real JPEG frames when negotiated
-          // as MJPEG (webcam->tmpbuffer holds that frame's compressed
-          // bytes, copied in by uvcGrab() right before it calls
-          // jpeg_decode() - this codebase's own decoder, not libjpeg).
-          // Save those directly instead of re-encoding - a real .jpg as
-          // expected, and far smaller than re-compressing the decoded frame.
-          if (webcam->formatIn == V4L2_PIX_FMT_MJPEG && webcam->tmpbuffer && webcam->buf.bytesused > 0) {
-              snprintf(fname, sizeof(fname), "%s/camera/%ld.jpg", g_log_dir, (long)time(NULL));
-              FILE *jf = fopen(fname, "wb");
-              if (jf) {
-                  fwrite(webcam->tmpbuffer, webcam->buf.bytesused, 1, jf);
-                  fclose(jf);
-              }
-          } else {
-              // YUYV (or anything else): no compressed bytes exist to save
-              // directly. Used to fall back to an uncompressed PPM here
-              // (20-50x the size for no visual benefit at snapshot
-              // resolution) - now encodes the decoded frame to JPEG with
-              // libjpeg instead, since this codebase's own decoder has no
-              // encode side. 85 is a plenty-good snapshot quality; these
-              // are for eyeballing positions/opponent shape, not archival.
-              struct image *snap = imageFromBuffer(frame_buffer, sx, sy, 3);
-              if (snap) {
-                  snprintf(fname, sizeof(fname), "%s/camera/%ld.jpg", g_log_dir, (long)time(NULL));
-                  writeJPEG(fname, snap, 85);
-                  deleteImage(snap);
-              }
-          }
-      }
+  if (g_log_items & LOGITEMS_CAMERA)
+  {
+   static double next_snap_s = 0;
+   double now_s = now_ms() / 1000.0;
+   if (now_s >= next_snap_s)
+   {
+    next_snap_s = now_s + CAMERA_SNAPSHOT_PERIOD_S;
+    char fname[320];
+    // the camera already gives jpeg frames so save those as they are
+    if (webcam->formatIn == V4L2_PIX_FMT_MJPEG && webcam->tmpbuffer && webcam->buf.bytesused > 0)
+    {
+     snprintf(fname, sizeof(fname), "%s/camera/%ld.jpg", g_log_dir, (long)time(NULL));
+     FILE *jf = fopen(fname, "wb");
+     if (jf)
+     {
+      fwrite(webcam->tmpbuffer, webcam->buf.bytesused, 1, jf);
+      fclose(jf);
+     }
+    }
+    else
+    {
+     struct image *snap = imageFromBuffer(frame_buffer, sx, sy, 3);
+     if (snap)
+     {
+      snprintf(fname, sizeof(fname), "%s/camera/%ld.jpg", g_log_dir, (long)time(NULL));
+      writeJPEG(fname, snap, 85);
+      deleteImage(snap);
+     }
+    }
+   }
   }
 
   if (toggleProc==4)        // Colour calibration step
   {
    toggleProc=1;
-   // Average a small patch around the crosshair instead of just believing a
-   // singular pixel.
-   // Clipped pixels (any channel saturated near 255) are skipped entirely
-   // rather than averaged in. A highlight has legitimately ZERO useful
-   // colour information left in it. Averaging clipped pixels together with
-   // good ones would drag the result toward white. A bigger sample
-   // window wouldn't fix that either. We must discard of these failures
-   // 2026-12-04 (rewritten): sample a bigger patch (CAL_SAMPLE_RADIUS), keep only usable pixels (not clipped to white, not too dark, not too pale: their hue is noise),
-   // take the CIRCULAR mean hue and its spread, and REPORT whether this object can ever pass the saturation / angle thresholds. The old code averaged RGB over 5x5
-   // pixels, never excluded highlights (CAL_CLIP_THRESH was 2500 on 8-bit pixels) and accepted a colour that could not possibly be detected without saying so.
+   // average a patch and skip washed out pixels, one pixel was too noisy
    CalStats cs;
-   int is_bg = (colourIdx == 3);   // 4th sample = the background (a veto hue): grey/pale on purpose, so no saturation filter
-   int nu = cal_patch_stats(frame_buffer, sx, sy, (int)mcx, (int)mcy, CAL_SAMPLE_RADIUS, CAL_CLIP_THRESH, is_bg ? 0.0 : CAL_MIN_SAT, is_bg ? 0.05 : CAL_MIN_VAL, &cs);
+   int is_bg = (colourIdx == 3); // the fourth sample is the background, which is meant to be pale
+   int nu = cal_patch_stats(frame_buffer, sx, sy, (int)mcx, (int)mcy, CAL_SAMPLE_RADIUS, CAL_CLIP_THRESH,
+                            is_bg ? 0.0 : CAL_MIN_SAT, is_bg ? 0.05 : CAL_MIN_VAL, &cs);
    if (nu < CAL_MIN_PIXELS)
    {
-    // Don't commit anything for this attempt: colourIdx does NOT advance, the same slot is still waiting.
-    fprintf(stderr,"[calibration] colour #%d: only %d of %d pixels around the crosshair are usable (not clipped/too dark/too pale). "
-                    "Put the crosshair on the most saturated, evenly lit part of the object (not a shiny highlight, not an edge) and press space again.\n", colourIdx+1, nu, cs.n_total);
+    fprintf(stderr,
+            "Colour %d, only %d of %d pixels usable, move the cross to a bright evenly lit spot and press space again\n",
+            colourIdx + 1, nu, cs.n_total);
    }
    else
    {
-    Hu=cs.hue;
-    Mhues[colourIdx]=Hu;
-    cal_sat[colourIdx]=cs.sat; cal_satlo[colourIdx]=cs.sat_lo; cal_sd[colourIdx]=cs.hue_sd;
+    Hu = cs.hue;
+    Mhues[colourIdx] = Hu;
+    cal_sat[colourIdx] = cs.sat;
+    cal_satlo[colourIdx] = cs.sat_lo;
+    cal_sd[colourIdx] = cs.hue_sd;
 
-    // Obtain reference RGB value, a pure colour with the given HUE, S=1, V=1;
-    hsv2rgb(Hu,1.0,1.0,&R,&G,&B);     // Disable to keep original RGB
-    Mrgb[colourIdx][0]=R;
-    Mrgb[colourIdx][1]=G;
-    Mrgb[colourIdx][2]=B;
+    // pure colour with this hue
+    hsv2rgb(Hu, 1.0, 1.0, &R, &G, &B); // Disable to keep original RGB
+    Mrgb[colourIdx][0] = R;
+    Mrgb[colourIdx][1] = G;
+    Mrgb[colourIdx][2] = B;
 
     colourIdx++;
-    fprintf(stderr,"[calibration] colour #%d at (%.0f,%.0f): hue %.0f deg (spread +-%.1f deg), saturation %.2f (weakest good pixels %.2f), brightness %.2f, %d of %d pixels used\n",
-            colourIdx, mcx, mcy, Hu*180.0/M_PI, cs.hue_sd*180.0/M_PI, cs.sat, cs.sat_lo, cs.val, cs.n_used, cs.n_total);
+    fprintf(stderr,
+            "Colour %d at (%.0f,%.0f), hue %.0f deg spread %.1f, saturation %.2f weakest %.2f, brightness %.2f, %d of %d pixels\n",
+            colourIdx, mcx, mcy, Hu * 180.0 / M_PI, cs.hue_sd * 180.0 / M_PI, cs.sat, cs.sat_lo, cs.val, cs.n_used,
+            cs.n_total);
     if (!is_bg && cs.sat_lo < colThresh)
-      fprintf(stderr,"[calibration]   note: the weakest good pixels (S=%.2f) are below the current saturation threshold %.2f; it will be lowered automatically when you finish.\n", cs.sat_lo, colThresh);
-    if (colourIdx==4)
+     fprintf(stderr,
+             "Weakest pixels %.2f are under the saturation threshold %.2f, it gets lowered when you finish\n",
+             cs.sat_lo, colThresh);
+    if (colourIdx == 4)
     {
-      // Thresholds from what was actually sampled instead of the fixed defaults: saturation threshold = 60% of the weakest object's weakest good pixels,
-      // hue tolerance = widest object's spread (3 sd + 4 deg), both clamped. ('[' ']' '{' '}' still adjust them by hand afterwards.)
-      double slo = 1.0, wide = 1.0; int k;
-      for (k=0;k<3;k++) { if (cal_satlo[k]<slo) slo=cal_satlo[k]; double cc=cal_angle_cos(cal_sd[k]); if (cc<wide) wide=cc; }
-      double cls[3]; double lowest=1.0;
-      for (k=0;k<3;k++) { cls[k]=0.6*cal_satlo[k]; if (cls[k]<0.15) cls[k]=0.15; if (cls[k]>0.6) cls[k]=0.6; if (cls[k]<lowest) lowest=cls[k]; }
-      colThresh=lowest; colAngThresh=wide; (void)slo;
-      for (k=0;k<3;k++) colClassDelta[k]=cls[k]-lowest;
-      fprintf(stderr,"[calibration] thresholds set from the samples: saturation floor %.2f (per colour: blue bot %.2f, red bot %.2f, ball %.2f), colour angle tolerance %.1f deg (cos %.3f)\n", colThresh, cls[0], cls[1], cls[2], acos(colAngThresh)*180.0/M_PI, colAngThresh);
-      for (k=0;k<3;k++) { double sep=1e9; int m; for (m=0;m<3;m++) if (m!=k) { double d=fabs(atan2(sin(Mhues[k]-Mhues[m]),cos(Mhues[k]-Mhues[m])))*180.0/M_PI; if (d<sep) sep=d; }
-        if (sep < 2.0*acos(colAngThresh)*180.0/M_PI) fprintf(stderr,"[calibration]   WARNING: colour #%d is only %.0f deg in hue from another object colour (tolerance +-%.0f deg): they can be confused.\n", k+1, sep, acos(colAngThresh)*180.0/M_PI); }
-      save_colours();
-      fprintf(stderr,"Saved colour calibration data.\n");
-      toggleProc=0;	// Done!
-      gotCol=1;
+     // set the thresholds from what we actually sampled
+     double slo = 1.0, wide = 1.0;
+     int k;
+     for (k = 0; k < 3; k++)
+     {
+      if (cal_satlo[k] < slo) slo = cal_satlo[k];
+      double cc = cal_angle_cos(cal_sd[k]);
+      if (cc < wide) wide = cc;
+     }
+     double cls[3];
+     double lowest = 1.0;
+     for (k = 0; k < 3; k++)
+     {
+      cls[k] = 0.6 * cal_satlo[k];
+      if (cls[k] < 0.15) cls[k] = 0.15;
+      if (cls[k] > 0.6) cls[k] = 0.6;
+      if (cls[k] < lowest) lowest = cls[k];
+     }
+     colThresh = lowest;
+     colAngThresh = wide;
+     (void)slo;
+     for (k = 0; k < 3; k++)
+      colClassDelta[k] = cls[k] - lowest;
+     fprintf(stderr,
+             "Saturation floor %.2f (blue %.2f, red %.2f, ball %.2f), colour angle %.1f deg (cos %.3f)\n",
+             colThresh, cls[0], cls[1], cls[2], acos(colAngThresh) * 180.0 / M_PI, colAngThresh);
+     for (k = 0; k < 3; k++)
+     {
+      double sep = 1e9;
+      int m;
+      for (m = 0; m < 3; m++)
+       if (m != k)
+       {
+        double d = fabs(atan2(sin(Mhues[k] - Mhues[m]), cos(Mhues[k] - Mhues[m]))) * 180.0 / M_PI;
+        if (d < sep) sep = d;
+       }
+      if (sep < 2.0 * acos(colAngThresh) * 180.0 / M_PI)
+       fprintf(stderr,
+               "Warning, colour %d is only %.0f deg from another colour, tolerance %.0f deg\n",
+               k + 1, sep, acos(colAngThresh) * 180.0 / M_PI);
+     }
+     save_colours();
+     fprintf(stderr, "Saved colour calibration data.\n");
+     toggleProc = 0; // Done!
+     gotCol = 1;
     }
    }
   }
@@ -633,9 +551,7 @@ void FrameGrabLoop(void)
     deleteImage(t3);
 #endif      
 
-    STAGE_BEGIN();
     bgSubtract3();
-    STAGE_END(ST_BGSUB);
     
 // HERE: We may want to do a bit of filtering and denoising - 
 
@@ -645,9 +561,7 @@ void FrameGrabLoop(void)
     deleteImage(t3);
 #endif      
     
-   STAGE_BEGIN();
    fieldUnwarp2();
-   STAGE_END(ST_UNWARP);
 
 #ifdef __DEBUG
    t2=imageFromBuffer(fieldIm,sx,sy,3);
@@ -664,9 +578,7 @@ void FrameGrabLoop(void)
 //   deleteImage(t2);
 /////////  END TESTING CODE  ////////
 
-   STAGE_BEGIN();
    labIm=blobDetect2(&blobs,&nblobs);
-   STAGE_END(ST_BLOBS);
 //   labIm=NULL;            // To test without blob detection
 //   blobs=NULL;
       
@@ -680,11 +592,8 @@ void FrameGrabLoop(void)
    //  the blob ids are also set.   
    if (blobs)
    {
-    STAGE_BEGIN();
     if (doAI==1) skynet.runAI(&skynet,blobs,NULL);
     else if (doAI==2) skynet.calibrate(&skynet,blobs);
-    STAGE_END(ST_AI);
-    STAGE_BEGIN();
     blobIm=renderBlobs(labIm,blobs);
     // Render anything in the display list
     dp=skynet.DPhead;
@@ -702,12 +611,9 @@ void FrameGrabLoop(void)
       }
       dp=dp->next;
     }
-    STAGE_END(ST_RENDER);
    }
    deleteImage(labIm);
   }
-  g_dbg_nblobs = nblobs;
-  STAGE_BEGIN();
   
   ////////////////////////////////////////////////////////////////////
   // Render whatever we are going to display onto the texture image
@@ -766,20 +672,17 @@ void FrameGrabLoop(void)
       *(big+(((i)+((j+128)*1024))*3)+1)=(unsigned char)((*(blobIm->layers[1]+(int)ii+((int)jj*blobIm->sx))));
       *(big+(((i)+((j+128)*1024))*3)+2)=(unsigned char)((*(blobIm->layers[2]+(int)ii+((int)jj*blobIm->sx))));
      }
-    // Periodic processed/annotated snapshot (LOGITEMS_ANNOTATED) - this is
-    // blobIm AFTER the display-list boxes/lines above were drawn onto it,
-    // i.e. exactly what the live display window shows (red/blue/ball
-    // blobs + bounding boxes), not just the raw camera feed. Same
-    // time-gating pattern as the LOGITEMS_CAMERA snapshot above.
-    if (g_log_items & LOGITEMS_ANNOTATED) {
-        static double next_proc_snap_s = 0;
-        double now_s = stage_now_ms() / 1000.0;
-        if (now_s >= next_proc_snap_s) {
-            next_proc_snap_s = now_s + CAMERA_SNAPSHOT_PERIOD_S;
-            char fname[320];
-            snprintf(fname, sizeof(fname), "%s/processed/%ld.jpg", g_log_dir, (long)time(NULL));
-            writeJPEG(fname, blobIm, 85);
-        }
+    if (g_log_items & LOGITEMS_ANNOTATED)
+    {
+     static double next_proc_snap_s = 0;
+     double now_s = now_ms() / 1000.0;
+     if (now_s >= next_proc_snap_s)
+     {
+      next_proc_snap_s = now_s + CAMERA_SNAPSHOT_PERIOD_S;
+      char fname[320];
+      snprintf(fname, sizeof(fname), "%s/processed/%ld.jpg", g_log_dir, (long)time(NULL));
+      writeJPEG(fname, blobIm, 85);
+     }
     }
     deleteImage(blobIm);
   }
@@ -828,7 +731,6 @@ void FrameGrabLoop(void)
   // Swap buffers to enable smooth animation
   glutSwapBuffers();
 
-  STAGE_END(ST_DISPLAY);
   // Clean Up - Do all the image processing, AI, and planning before this code
   frame++;
 
@@ -913,10 +815,9 @@ void fieldUnwarp2()
     if (dp2>colAngThresh)
      if (dp2>dp0&&dp2>dp1&&dp2>dp3) huIdx=2;
 
-    if (huIdx>=0 && huIdx<3 && S < colThresh + colClassDelta[huIdx]) huIdx=-1;   // per-colour saturation bar (the ball is paler than the jerseys)
-    // Jerseys are bright (real ones read V 0.62-0.76); the dark blue-ish parts of our own robot (wheels, brick, cables) read V 0.22-0.26 and showed up as blue speckle around the red plate.
-    // Such pixels are not jersey pixels. (The blob-level brightness gate already kept them from being tracked; this removes them from the image too.) env ROBOSOCCER_JERSEY_MIN_V overrides 0.35.
-    { static double jmin=-1; if (jmin<0) { const char *e=getenv("ROBOSOCCER_JERSEY_MIN_V"); jmin=e?atof(e):0.35; } if ((huIdx==0||huIdx==1) && V<jmin) huIdx=-1; }
+    if (huIdx >= 0 && huIdx < 3 && S < colThresh + colClassDelta[huIdx]) huIdx = -1;
+    // dark parts of our robot looked blue, jerseys are much brighter
+    if ((huIdx == 0 || huIdx == 1) && V < 0.35) huIdx = -1;
 
     // NOTE: This ignores any pixels that are not close to the reference hues - colAngThresh is the key
     //   control for this. Expect holes in the mapped image! blobDetect will have to clean that up.
@@ -936,8 +837,9 @@ void fieldUnwarp2()
      py=py/pw;
      dx=px-(int)px;
      dy=py-(int)py;
-     adj=0; double adjx=0;
-   
+     adj = 0;
+     double adjx = 0;
+
      // If calibration data exists for bot height, use it to adjust y location for the transformed pixel coordinate
      if (ref_Y[1]>-1e5&&got_Y==3&&gotCol==1&&heightAdj==1)
      {
@@ -963,27 +865,22 @@ void fieldUnwarp2()
        adj=dmin+((sy-py)*pink);
       }      
 */
-      // Adjustment based on alignment with the ball - first sample is close to the top of the field, second sample is at the bottom,
-      // bots should be fully within the field!
-      // The offsets are stored by ROLE (slot 0 = our own bot, slot 1 = the opponent: see the capture code, which sorts the blobs by idtype 1 / 2), but the pixels are classified by
-      // COLOUR (huIdx 0 = blue, 1 = red). The old code used slot = huIdx, which is only right when our bot is blue; with the red jersey (colour argument 1) the red pixels got the OPPONENT's
-      // offsets and the blue ones ours, so the correction did the wrong thing. 2026-12-05.
-      if (huIdx==0||huIdx==1)
+      if (huIdx == 0 || huIdx == 1)
       {
-       int slot=(huIdx==botCol)?0:1;
-       dmax=ref_Y[0]-adj_Y[0][slot];
-       dmin=ref_Y[1]-adj_Y[1][slot];
+       int slot = (huIdx == botCol) ? 0 : 1;
+       dmax = ref_Y[0] - adj_Y[0][slot];
+       dmin = ref_Y[1] - adj_Y[1][slot];
        pink=(dmax-dmin)/(ref_Y[1]-ref_Y[0]);
        adj=dmin+((ref_Y[1]-py)*pink);
-       adjx=parallax_x_adjust(pink,px);
+       adjx = parallax_x_adjust(pink, px);
       }
          
     } // End if (fabs...
      
      py=py+adj;
-     px=px+adjx;
-     if (px>sx-1) px=sx-1;
-     if (px<0) px=0;
+     px = px + adjx;
+     if (px > sx - 1) px = sx - 1;
+     if (px < 0) px = 0;
      if (py>sy-1) py=sy-1;
      if (py<0) py=0;
      
@@ -1374,7 +1271,7 @@ struct image *blobDetect2(struct blob **blob_list, int *nblobs)
         rgb2hsv(R/255.0,G/255.0,B/255.0,&tH,&tS,&tV);
         tHx=cos(tH);
         tHy=sin(tH);
-        if (((tHx*Hx)+(tHy*Hy))>colAngThresh)
+        if (((tHx * Hx) + (tHy * Hy)) > colAngThresh)
         {
          stackPtr++;
          *(stack+(2*stackPtr))=x;
@@ -1395,7 +1292,7 @@ struct image *blobDetect2(struct blob **blob_list, int *nblobs)
         rgb2hsv(R/255.0,G/255.0,B/255.0,&tH,&tS,&tV);
         tHx=cos(tH);
         tHy=sin(tH);
-        if (((tHx*Hx)+(tHy*Hy))>colAngThresh)
+        if (((tHx * Hx) + (tHy * Hy)) > colAngThresh)
         {
          stackPtr++;
          *(stack+(2*stackPtr))=x+1;
@@ -1416,7 +1313,7 @@ struct image *blobDetect2(struct blob **blob_list, int *nblobs)
         rgb2hsv(R/255.0,G/255.0,B/255.0,&tH,&tS,&tV);
         tHx=cos(tH);
         tHy=sin(tH);
-        if (((tHx*Hx)+(tHy*Hy))>colAngThresh)
+        if (((tHx * Hx) + (tHy * Hy)) > colAngThresh)
         {
          stackPtr++;
          *(stack+(2*stackPtr))=x;
@@ -1437,7 +1334,7 @@ struct image *blobDetect2(struct blob **blob_list, int *nblobs)
         rgb2hsv(R/255.0,G/255.0,B/255.0,&tH,&tS,&tV);
         tHx=cos(tH);
         tHy=sin(tH);
-        if (((tHx*Hx)+(tHy*Hy))>colAngThresh)
+        if (((tHx * Hx) + (tHy * Hy)) > colAngThresh)
         {
          stackPtr++;
          *(stack+(2*stackPtr))=x-1;
@@ -1448,79 +1345,88 @@ struct image *blobDetect2(struct blob **blob_list, int *nblobs)
         }
        }
       }
-      // Added support for diagonal neighbours. Without these, a single-pixel diagonal gap 
-      // splits what is physically one blob into two separate labels, since 4-way
-      // connectivity never passes through a diagonal gap. This **could** protect us if
-      // we're at a weird angle and the jersey almost splits into two but hangs by a thread.
-      if (x>0&&y>0) {
-        R=*(tmpIm->layers[0]+x-1+((y-1)*sx));
-        G=*(tmpIm->layers[1]+x-1+((y-1)*sx));
-        B=*(tmpIm->layers[2]+x-1+((y-1)*sx));
-        if (R+G+B>0) {
-          rgb2hsv(R/255.0,G/255.0,B/255.0,&tH,&tS,&tV);
-          tHx=cos(tH);
-          tHy=sin(tH);
-          if (((tHx*Hx)+(tHy*Hy))>colAngThresh) {
-            stackPtr++;
-            *(stack+(2*stackPtr))=x-1;
-            *(stack+(2*stackPtr)+1)=y-1;
-            *(tmpIm->layers[0]+x-1+((y-1)*sx)) *= -1.0;
-            *(tmpIm->layers[1]+x-1+((y-1)*sx)) *= -1.0;
-            *(tmpIm->layers[2]+x-1+((y-1)*sx)) *= -1.0;
-          }
-        }
-      }
-      if (x<sx-1&&y>0) {
-       R=*(tmpIm->layers[0]+x+1+((y-1)*sx));
-       G=*(tmpIm->layers[1]+x+1+((y-1)*sx));
-       B=*(tmpIm->layers[2]+x+1+((y-1)*sx));
-       if (R+G+B>0) {
-        rgb2hsv(R/255.0,G/255.0,B/255.0,&tH,&tS,&tV);
-        tHx=cos(tH);
-        tHy=sin(tH);
-        if (((tHx*Hx)+(tHy*Hy))>colAngThresh) {
+      // also join diagonal neighbours so a jersey does not split in two
+      if (x > 0 && y > 0)
+      {
+       R = *(tmpIm->layers[0] + x - 1 + ((y - 1) * sx));
+       G = *(tmpIm->layers[1] + x - 1 + ((y - 1) * sx));
+       B = *(tmpIm->layers[2] + x - 1 + ((y - 1) * sx));
+       if (R + G + B > 0)
+       {
+        rgb2hsv(R / 255.0, G / 255.0, B / 255.0, &tH, &tS, &tV);
+        tHx = cos(tH);
+        tHy = sin(tH);
+        if (((tHx * Hx) + (tHy * Hy)) > colAngThresh)
+        {
          stackPtr++;
-         *(stack+(2*stackPtr))=x+1;
-         *(stack+(2*stackPtr)+1)=y-1;
-         *(tmpIm->layers[0]+x+1+((y-1)*sx)) *= -1.0;
-         *(tmpIm->layers[1]+x+1+((y-1)*sx)) *= -1.0;
-         *(tmpIm->layers[2]+x+1+((y-1)*sx)) *= -1.0;
+         *(stack + (2 * stackPtr)) = x - 1;
+         *(stack + (2 * stackPtr) + 1) = y - 1;
+         *(tmpIm->layers[0] + x - 1 + ((y - 1) * sx)) *= -1.0;
+         *(tmpIm->layers[1] + x - 1 + ((y - 1) * sx)) *= -1.0;
+         *(tmpIm->layers[2] + x - 1 + ((y - 1) * sx)) *= -1.0;
         }
        }
       }
-      if (x>0&&y<sy-1) {
-       R=*(tmpIm->layers[0]+x-1+((y+1)*sx));
-       G=*(tmpIm->layers[1]+x-1+((y+1)*sx));
-       B=*(tmpIm->layers[2]+x-1+((y+1)*sx));
-       if (R+G+B>0) {
-        rgb2hsv(R/255.0,G/255.0,B/255.0,&tH,&tS,&tV);
-        tHx=cos(tH);
-        tHy=sin(tH);
-        if (((tHx*Hx)+(tHy*Hy))>colAngThresh) {
+      if (x < sx - 1 && y > 0)
+      {
+       R = *(tmpIm->layers[0] + x + 1 + ((y - 1) * sx));
+       G = *(tmpIm->layers[1] + x + 1 + ((y - 1) * sx));
+       B = *(tmpIm->layers[2] + x + 1 + ((y - 1) * sx));
+       if (R + G + B > 0)
+       {
+        rgb2hsv(R / 255.0, G / 255.0, B / 255.0, &tH, &tS, &tV);
+        tHx = cos(tH);
+        tHy = sin(tH);
+        if (((tHx * Hx) + (tHy * Hy)) > colAngThresh)
+        {
          stackPtr++;
-         *(stack+(2*stackPtr))=x-1;
-         *(stack+(2*stackPtr)+1)=y+1;
-         *(tmpIm->layers[0]+x-1+((y+1)*sx)) *= -1.0;
-         *(tmpIm->layers[1]+x-1+((y+1)*sx)) *= -1.0;
-         *(tmpIm->layers[2]+x-1+((y+1)*sx)) *= -1.0;
+         *(stack + (2 * stackPtr)) = x + 1;
+         *(stack + (2 * stackPtr) + 1) = y - 1;
+         *(tmpIm->layers[0] + x + 1 + ((y - 1) * sx)) *= -1.0;
+         *(tmpIm->layers[1] + x + 1 + ((y - 1) * sx)) *= -1.0;
+         *(tmpIm->layers[2] + x + 1 + ((y - 1) * sx)) *= -1.0;
         }
        }
       }
-      if (x<sx-1&&y<sy-1) {
-       R=*(tmpIm->layers[0]+x+1+((y+1)*sx));
-       G=*(tmpIm->layers[1]+x+1+((y+1)*sx));
-       B=*(tmpIm->layers[2]+x+1+((y+1)*sx));
-       if (R+G+B>0) {
-        rgb2hsv(R/255.0,G/255.0,B/255.0,&tH,&tS,&tV);
-        tHx=cos(tH);
-        tHy=sin(tH);
-        if (((tHx*Hx)+(tHy*Hy))>colAngThresh) {
+      if (x > 0 && y < sy - 1)
+      {
+       R = *(tmpIm->layers[0] + x - 1 + ((y + 1) * sx));
+       G = *(tmpIm->layers[1] + x - 1 + ((y + 1) * sx));
+       B = *(tmpIm->layers[2] + x - 1 + ((y + 1) * sx));
+       if (R + G + B > 0)
+       {
+        rgb2hsv(R / 255.0, G / 255.0, B / 255.0, &tH, &tS, &tV);
+        tHx = cos(tH);
+        tHy = sin(tH);
+        if (((tHx * Hx) + (tHy * Hy)) > colAngThresh)
+        {
          stackPtr++;
-         *(stack+(2*stackPtr))=x+1;
-         *(stack+(2*stackPtr)+1)=y+1;
-         *(tmpIm->layers[0]+x+1+((y+1)*sx)) *= -1.0;
-         *(tmpIm->layers[1]+x+1+((y+1)*sx)) *= -1.0;
-         *(tmpIm->layers[2]+x+1+((y+1)*sx)) *= -1.0;
+         *(stack + (2 * stackPtr)) = x - 1;
+         *(stack + (2 * stackPtr) + 1) = y + 1;
+         *(tmpIm->layers[0] + x - 1 + ((y + 1) * sx)) *= -1.0;
+         *(tmpIm->layers[1] + x - 1 + ((y + 1) * sx)) *= -1.0;
+         *(tmpIm->layers[2] + x - 1 + ((y + 1) * sx)) *= -1.0;
+        }
+       }
+      }
+      if (x < sx - 1 && y < sy - 1)
+      {
+       R = *(tmpIm->layers[0] + x + 1 + ((y + 1) * sx));
+       G = *(tmpIm->layers[1] + x + 1 + ((y + 1) * sx));
+       B = *(tmpIm->layers[2] + x + 1 + ((y + 1) * sx));
+       if (R + G + B > 0)
+       {
+        rgb2hsv(R / 255.0, G / 255.0, B / 255.0, &tH, &tS, &tV);
+        tHx = cos(tH);
+        tHy = sin(tH);
+        if (((tHx * Hx) + (tHy * Hy)) > colAngThresh)
+        {
+         stackPtr++;
+         *(stack + (2 * stackPtr)) = x + 1;
+         *(stack + (2 * stackPtr) + 1) = y + 1;
+         *(tmpIm->layers[0] + x + 1 + ((y + 1) * sx)) *= -1.0;
+         *(tmpIm->layers[1] + x + 1 + ((y + 1) * sx)) *= -1.0;
+         *(tmpIm->layers[2] + x + 1 + ((y + 1) * sx)) *= -1.0;
         }
        }
       }
@@ -1992,10 +1898,7 @@ End of frame processing functions
 /*********************************************************************
  OpenGL display setup.
 *********************************************************************/
-void kbHandler(unsigned char key, int x, int y); // defined below; see its own comment
-void autoAiTimerFn(int value); // defined after kbHandler; see initGlut's ROBOSOCCER_AUTO_AI comment
-void autoAiTimerFn2(int value); // second step of the same replay, see autoAiTimerFn
-void autoTurnTestFn(int value); // ROBOSOCCER_AUTO_TURN_TEST, see its own comment
+void kbHandler(unsigned char key, int x, int y);
 // Initialize glut and create a window with the specified caption
 void initGlut(char* winName)
 {
@@ -2010,13 +1913,11 @@ void initGlut(char* winName)
 
  // Set video mode: double-buffered, color, depth-buffered
  glutInitDisplayMode (GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH);
- fprintf(stderr,"GLUT_DISPLAY_MODE_POSSIBLE=%d (0 means the requested display mode, double-buffered/RGB/depth, isn't available on this display, which would explain a window that never appears)\n",glutGet(GLUT_DISPLAY_MODE_POSSIBLE));
 
  // Create window
  glutInitWindowPosition (0, 0);
  glutInitWindowSize(Win[0],Win[1]);
  windowID = glutCreateWindow(winName);
- fprintf(stderr,"glutCreateWindow() returned windowID=%d (0 or negative means it failed)\n",windowID);
 
  // Setup callback functions to handle window-related events.
  // In particular, OpenGL has to be informed of which functions
@@ -2026,30 +1927,6 @@ void initGlut(char* winName)
  glutDisplayFunc(FrameGrabLoop);   // Main display function is also the main loop
  glutKeyboardFunc(kbHandler);
  glutKeyboardUpFunc(kbUpHandler);
-
- // Added 2026-12-01: there's no way to send real keyboard events into this
- // GLUT window from a non-interactive script (xdotool isn't available,
- // no sudo to install it) - needed for scripted/automated hardware
- // testing (send a known command, read world.log back) without a human
- // pressing 'g' then 't' every single run. ROBOSOCCER_AUTO_AI=1 replays
- // those exact two keypresses, through the SAME kbHandler() every real
- // keypress goes through - not a reimplementation, so it can't drift from
- // what 'g'/'t' actually do. Off by default; a human at the keyboard is
- // unaffected either way.
- if (getenv("ROBOSOCCER_AUTO_AI") && getenv("ROBOSOCCER_AUTO_AI")[0] == '1') {
-     glutTimerFunc(1500, autoAiTimerFn, 0);
- }
- // One-off diagnostic (2026-12-01, chasing the commanded-vs-actual-
- // rotation-direction question): replays 'j' (manual-override raw turn,
- // BT_turn(LEFT_MOTOR,50,RIGHT_MOTOR,-50) - see kbHandler) after AI-on,
- // so world.log records real self.heading over a KNOWN, fixed raw
- // command with zero AI/ball-chasing logic involved, then 'j' again
- // (toggle off) 2.5s later. Independent of ROBOSOCCER_AUTO_AI/ball
- // presence - still needs doAI=1 for world_log_frame to fire at all,
- // so still waits on the 'g'+'t' replay above.
- if (getenv("ROBOSOCCER_AUTO_TURN_TEST") && getenv("ROBOSOCCER_AUTO_TURN_TEST")[0] == '1') {
-     glutTimerFunc(2500, autoTurnTestFn, 0);
- }
 }
 
 void kbHandler(unsigned char key, int x, int y)
@@ -2070,17 +1947,9 @@ void kbHandler(unsigned char key, int x, int y)
  mod=0;
  
  // Exit!
- if (key=='q')
+ if (key == 'q')
  {
-  // Was a direct BT_all_stop() call from this (GLUT/main) thread - same
-  // concurrency bug as the i/j/k/l/o keys below (and now roboAI.c's
-  // id_bot()): races the dedicated BT thread and can hang instead of
-  // exiting cleanly, which is a particularly bad failure mode for the
-  // quit key specifically. Needs the _sync variant, not plain
-  // drive_raw_stop() - exit(0) a few lines down would otherwise tear
-  // down bt_thread_fn before it necessarily got to send a fire-and-
-  // forget command, silently leaving the motors running on quit (see
-  // drive_raw_stop_sync()'s own comment in drive.c).
+  // wait for the stop to be sent before exiting
   drive_raw_stop_sync(0);
   releaseBlobs(blobs);
   deleteImage(proc_im);
@@ -2101,8 +1970,16 @@ void kbHandler(unsigned char key, int x, int y)
  }
 
  // Toggle AI processing on/off
- // pausing also stops the motors: without that the last command kept running
- if (key=='t') {if (doAI==1) {doAI=0; drive_raw_stop(1);} else if (doAI==0) doAI=1;}		// Ignores doAI=2 (calibration)
+ if (key == 't')
+ {
+  if (doAI == 1)
+  {
+   doAI = 0;
+   drive_raw_stop(1);
+  }
+  else if (doAI == 0)
+   doAI = 1;
+ }                                                                      // Ignores doAI=2 (calibration)
  if (key=='r') {setupAI(AIMode,botCol,&skynet); doAI=0;}		// Resets the state of the AI (may need full reset)
 
  // Controls for recording the corners of the playing field
@@ -2183,21 +2060,32 @@ void kbHandler(unsigned char key, int x, int y)
    if (doAI==2) doAI=0;
   }
   else fprintf(stderr,"No offset calibration data, please capture robot height offsets (use 'z')\n");
-  
-  f=fopen(coloursFile,"r");
+
+  f = fopen(coloursFile, "r");
   if (f!=NULL)
   {
     fread(&Mhues[0],4*sizeof(double),1,f);
     fread(&Mrgb[0][0],4*3*sizeof(double),1,f);
     fread(&bgThresh,sizeof(double),1,f);
-    if (bgThresh>700.0) { fprintf(stderr,"[calibration] %s has a background-subtract threshold of %.0f; using 700 instead (a pale ball only differs from the background by ~1000 after the brightness normalisation, 2500 erased it)\n",coloursFile,bgThresh); bgThresh=700.0; }
+    if (bgThresh > 700.0)
+    {
+     fprintf(stderr,
+             "%s has background threshold %.0f, using 700 so the ball is not erased\n",
+             coloursFile, bgThresh);
+     bgThresh = 700.0;
+    }
     fread(&colAngThresh,sizeof(double),1,f);
     fread(&colThresh,sizeof(double),1,f);
-    { double marker=0; colClassDelta[0]=colClassDelta[1]=colClassDelta[2]=0;
-      if (fread(&marker,sizeof(double),1,f)!=1 || (marker!=2.0 && marker!=3.0))
-        fprintf(stderr,"\n*** WARNING: %s was made BEFORE the hue-conversion fix (2026-12-04): hues between 300 and 360 deg were mirrored, so these reference hues can be off. "
-                        "Press 'c' and recalibrate (the new calibration also sets the thresholds for you). ***\n\n", coloursFile);
-      else if (marker==3.0 && fread(&colClassDelta[0],3*sizeof(double),1,f)!=1) colClassDelta[0]=colClassDelta[1]=colClassDelta[2]=0; }
+    {
+     double marker = 0;
+     colClassDelta[0] = colClassDelta[1] = colClassDelta[2] = 0;
+     if (fread(&marker, sizeof(double), 1, f) != 1 || (marker != 2.0 && marker != 3.0))
+      fprintf(stderr,
+              "%s is an old calibration file, press c and recalibrate\n",
+              coloursFile);
+     else if (marker == 3.0 && fread(&colClassDelta[0], 3 * sizeof(double), 1, f) != 1)
+      colClassDelta[0] = colClassDelta[1] = colClassDelta[2] = 0;
+    }
     fclose(f);
     gotCol=1;
     fprintf(stderr,"Read colour calibration data from file\n");
@@ -2225,19 +2113,47 @@ void kbHandler(unsigned char key, int x, int y)
   mcy=340;
   fprintf(stderr,"Starting corner selection - please place the crosshair at corners top-left, top-right, bottom-right, and bottom-left, and press space for each.\n");
  }
- // Tab (held, tracked via kbUpHandler since GLUT doesn't report it as a
- // modifier the way Shift is) takes priority over Shift for an even
- // bigger step - calibrating all 4 corners in 2 minutes needs bigger
- // jumps than Shift's 5px alone.
- if (key=='d'&&toggleProc>0) { int st=g_tab_held?CALIB_TAB_STEP:1; if (mcx<sx-st-1) mcx+=st; }
- if (key=='a'&&toggleProc>0) { int st=g_tab_held?CALIB_TAB_STEP:1; if (mcx>st) mcx-=st; }
- if (key=='w'&&toggleProc>0) { int st=g_tab_held?CALIB_TAB_STEP:1; if (mcy>st) mcy-=st; }
- if (key=='s'&&toggleProc>0) { int st=g_tab_held?CALIB_TAB_STEP:1; if (mcy<sy-st-1) mcy+=st; }
- if (key=='D'&&toggleProc>0) { int st=g_tab_held?CALIB_TAB_STEP:5; if (mcx<sx-st-1) mcx+=st; }
- if (key=='A'&&toggleProc>0) { int st=g_tab_held?CALIB_TAB_STEP:5; if (mcx>st) mcx-=st; }
- if (key=='W'&&toggleProc>0) { int st=g_tab_held?CALIB_TAB_STEP:5; if (mcy>st) mcy-=st; }
- if (key=='S'&&toggleProc>0) { int st=g_tab_held?CALIB_TAB_STEP:5; if (mcy<sy-st-1) mcy+=st; }
- if (key=='\t') g_tab_held=1;
+ if (key == 'd' && toggleProc > 0)
+ {
+  int st = g_tab_held ? CALIB_TAB_STEP : 1;
+  if (mcx < sx - st - 1) mcx += st;
+ }
+ if (key == 'a' && toggleProc > 0)
+ {
+  int st = g_tab_held ? CALIB_TAB_STEP : 1;
+  if (mcx > st) mcx -= st;
+ }
+ if (key == 'w' && toggleProc > 0)
+ {
+  int st = g_tab_held ? CALIB_TAB_STEP : 1;
+  if (mcy > st) mcy -= st;
+ }
+ if (key == 's' && toggleProc > 0)
+ {
+  int st = g_tab_held ? CALIB_TAB_STEP : 1;
+  if (mcy < sy - st - 1) mcy += st;
+ }
+ if (key == 'D' && toggleProc > 0)
+ {
+  int st = g_tab_held ? CALIB_TAB_STEP : 5;
+  if (mcx < sx - st - 1) mcx += st;
+ }
+ if (key == 'A' && toggleProc > 0)
+ {
+  int st = g_tab_held ? CALIB_TAB_STEP : 5;
+  if (mcx > st) mcx -= st;
+ }
+ if (key == 'W' && toggleProc > 0)
+ {
+  int st = g_tab_held ? CALIB_TAB_STEP : 5;
+  if (mcy > st) mcy -= st;
+ }
+ if (key == 'S' && toggleProc > 0)
+ {
+  int st = g_tab_held ? CALIB_TAB_STEP : 5;
+  if (mcy < sy - st - 1) mcy += st;
+ }
+ if (key == '\t') g_tab_held = 1;
  if (key==' '&&toggleProc==2) 
  {
   fprintf(stderr,"Recorded corner %d at %f,%f\n",cornerIdx,mcx,mcy);
@@ -2268,49 +2184,83 @@ void kbHandler(unsigned char key, int x, int y)
  if (key=='f') {if (printFPS==0) printFPS=1; else printFPS=0;}
 
  // Robot robot manual override
- // BT_drive()/BT_turn() calls here used to go straight to the BT socket
- // from this (the main/GLUT) thread - found 2026-12-01 to race bt_thread_fn
- // (logic/drive.c) exactly like the gyro and top-motor bugs earlier that
- // same day, freezing the whole program (world.log just stops mid-frame)
- // whenever one of these fired while doAI's own drive_set() calls were
- // also in flight. Routed through drive_raw_turn()/drive_raw_stop()
- // instead - same single serialized BT thread as everything else.
- if (key=='i') {if (DIR_FWD==0) {DIR_FWD=1; DIR_L=0; DIR_R=0; DIR_BACK=0; drive_raw_turn(75,75);} else {DIR_FWD=0; drive_raw_stop(0);}}
- if (key=='j') {if (DIR_L==0) {DIR_L=1; DIR_R=0; DIR_FWD=0; DIR_BACK=0; drive_raw_turn(50,-50);} else {DIR_L=0; drive_raw_stop(0);}}
- if (key=='l') {if (DIR_R==0) {DIR_R=1; DIR_L=0; DIR_FWD=0; DIR_BACK=0; drive_raw_turn(-50,50);} else {DIR_R=0; drive_raw_stop(0);}}
- if (key=='k') {if (DIR_BACK==0) {DIR_BACK=1; DIR_L=0; DIR_R=0; DIR_FWD=0; drive_raw_turn(-75,-75);} else {DIR_BACK=0; drive_raw_stop(0);}}
- if (key=='o') {drive_raw_stop(0);doAI=0;}	// <-- Important!
+ if (key == 'i')
+ {
+  if (DIR_FWD == 0)
+  {
+   DIR_FWD = 1;
+   DIR_L = 0;
+   DIR_R = 0;
+   DIR_BACK = 0;
+   drive_raw_turn(75, 75);
+  }
+  else
+  {
+   DIR_FWD = 0;
+   drive_raw_stop(0);
+  }
+ }
+ if (key == 'j')
+ {
+  if (DIR_L == 0)
+  {
+   DIR_L = 1;
+   DIR_R = 0;
+   DIR_FWD = 0;
+   DIR_BACK = 0;
+   drive_raw_turn(50, -50);
+  }
+  else
+  {
+   DIR_L = 0;
+   drive_raw_stop(0);
+  }
+ }
+ if (key == 'l')
+ {
+  if (DIR_R == 0)
+  {
+   DIR_R = 1;
+   DIR_L = 0;
+   DIR_FWD = 0;
+   DIR_BACK = 0;
+   drive_raw_turn(-50, 50);
+  }
+  else
+  {
+   DIR_R = 0;
+   drive_raw_stop(0);
+  }
+ }
+ if (key == 'k')
+ {
+  if (DIR_BACK == 0)
+  {
+   DIR_BACK = 1;
+   DIR_L = 0;
+   DIR_R = 0;
+   DIR_FWD = 0;
+   drive_raw_turn(-75, -75);
+  }
+  else
+  {
+   DIR_BACK = 0;
+   drive_raw_stop(0);
+  }
+ }
+ if (key == 'o')
+ {
+  drive_raw_stop(0);
+  doAI = 0;
+ } // <-- Important!
 
- if (key=='1') {if (heightAdj==0) heightAdj=1; else heightAdj=0;}
-
-}
-
-// See initGlut's ROBOSOCCER_AUTO_AI comment. Replays 'g' (load homography/
-// offsets/colours from disk) then 't' (toggle AI on) through the real
-// kbHandler, one GLUT timer tick apart so 'g''s file reads complete first.
-void autoAiTimerFn(int value) {
-    (void)value;
-    fprintf(stderr, "[ROBOSOCCER_AUTO_AI] replaying 'g' (load calibration)\n");
-    kbHandler('g', 0, 0);
-    glutTimerFunc(300, autoAiTimerFn2, 0);
-}
-void autoAiTimerFn2(int value) {
-    (void)value;
-    fprintf(stderr, "[ROBOSOCCER_AUTO_AI] replaying 't' (AI on)\n");
-    kbHandler('t', 0, 0);
-}
-
-void autoTurnTestFn2(int value) {
-    (void)value;
-    fprintf(stderr, "[ROBOSOCCER_AUTO_TURN_TEST] replaying 'j' again (stop)\n");
-    kbHandler('j', 0, 0);
-}
-void autoTurnTestFn(int value) {
-    (void)value;
-    fprintf(stderr, "[ROBOSOCCER_AUTO_TURN_TEST] replaying 'j' (raw manual turn: "
-                     "BT_turn(LEFT=+50, RIGHT=-50))\n");
-    kbHandler('j', 0, 0);
-    glutTimerFunc(2500, autoTurnTestFn2, 0);
+ if (key == '1')
+ {
+  if (heightAdj == 0)
+   heightAdj = 1;
+  else
+   heightAdj = 0;
+ }
 }
 
 void WindowReshape(int w, int h)
@@ -2391,110 +2341,220 @@ void yuyv_to_rgb (struct vdIn *vd, int sx, int sy)
   }  
 }
 
-// ---- camera settings: built-in defaults (camConfig.h) overridden by a plain text file --------------------------------------------------------------
-// File: $ROBOSOCCER_CAM_CONF, else ./camera.conf (the folder roboSoccer is run from). One "key = value" per line, '#' starts a comment, value "default" resets that
-// control to the driver default. Unknown keys are reported, never fatal. See the shipped camera.conf for the list. Env ROBOSOCCER_CAM_EXPOSURE=auto|manual still
-// overrides exposure_mode (quick A/B without editing the file).
-typedef struct { const char *name; int cid; } CamCtl;
+// camera settings come from camera.conf with built in defaults
+typedef struct
+{
+ const char *name;
+ int cid;
+} CamCtl;
 static const CamCtl cam_ctls[] = {
-    {"brightness", V4L2_CID_BRIGHTNESS}, {"contrast", V4L2_CID_CONTRAST}, {"saturation", V4L2_CID_SATURATION}, {"hue", V4L2_CID_HUE},
-    {"gain", V4L2_CID_GAIN}, {"sharpness", V4L2_CID_SHARPNESS}, {"gamma", V4L2_CID_GAMMA}, {"backlight_compensation", V4L2_CID_BACKLIGHT_COMPENSATION},
-    {"power_line_frequency", V4L2_CID_POWER_LINE_FREQUENCY},   // 0 off, 1 = 50 Hz, 2 = 60 Hz (lab lights flicker at twice the mains frequency)
+    {"brightness", V4L2_CID_BRIGHTNESS},
+    {"contrast", V4L2_CID_CONTRAST},
+    {"saturation", V4L2_CID_SATURATION},
+    {"hue", V4L2_CID_HUE},
+    {"gain", V4L2_CID_GAIN},
+    {"sharpness", V4L2_CID_SHARPNESS},
+    {"gamma", V4L2_CID_GAMMA},
+    {"backlight_compensation", V4L2_CID_BACKLIGHT_COMPENSATION},
+    {"power_line_frequency", V4L2_CID_POWER_LINE_FREQUENCY},
 };
-static void cam_set(struct vdIn *v, const char *name, int cid, const char *val) {
-    int rc;
-    if (strcmp(val, "default") == 0) rc = v4l2ResetControl(v, cid); else rc = v4l2SetControl(v, cid, atoi(val));
-    fprintf(stderr, "[camera]   %-24s = %-8s %s\n", name, val, rc < 0 ? "(NOT applied: control missing or rejected)" : "");
+static void cam_set(struct vdIn *v, const char *name, int cid, const char *val)
+{
+ int rc;
+ if (strcmp(val, "default") == 0)
+  rc = v4l2ResetControl(v, cid);
+ else
+  rc = v4l2SetControl(v, cid, atoi(val));
+ fprintf(stderr, "[camera]   %-24s = %-8s %s\n", name, val, rc < 0 ? "(NOT applied: control missing or rejected)" : "");
 }
-// Software auto exposure (2026-12-04). The camera's own auto exposure starts from whatever exposure it had last (so it "starts bright"), its readback is not trustworthy,
-// and it keeps reacting later. Instead: manual exposure, grab real frames, measure the luma of the picture, adjust the exposure until the mean luma hits the target
-// without clipping, then leave it LOCKED. The stream starts on the first grab, so this also makes the camera start streaming.
-// target = wanted mean luma 0..255 (115 is a mid-grey exposure); exposure is in 100 us units, capped at 333 (the longest that keeps 30 fps).
-static int cam_soft_ae(struct vdIn *v, double target) {
-    double e = 80;                                                      // start dark and climb: a too-bright start is the failure we are avoiding
-    double mean = 0, clip = 0, p99 = 0; int settled = 0;
-    fprintf(stderr, "[camera] searching exposure for mean luma %.0f (about 2 s) ...\n", target);
-    for (int it = 0; it < 16; it++) {
-        v4l2SetControl(v, V4L2_CID_EXPOSURE_ABSOLUTE, (int)e);
-        for (int k = 0; k < 5; k++) if (uvcGrab(v) < 0) { fprintf(stderr, "[camera] frame grab failed during the exposure search\n"); return -1; }   // the new exposure takes ~3 frames to show
-        if (!v->framebuffer || v->width < 16 || v->height < 16) return -1;
-        long hist[256] = {0}, n = 0;
-        for (int y = v->height / 10; y < v->height - v->height / 10; y += 3)
-            for (int x = v->width / 10; x < v->width - v->width / 10; x += 3) { hist[v->framebuffer[((long)y * v->width + x) * 2]]++; n++; }
-        double sum = 0; for (int i = 0; i < 256; i++) sum += (double)i * hist[i];
-        mean = sum / n; long acc = 0; p99 = 255; for (int i = 0; i < 256; i++) { acc += hist[i]; if (acc >= 0.99 * n) { p99 = i; break; } }
-        clip = 0; for (int i = 250; i < 256; i++) clip += hist[i]; clip /= n;
-        double factor = target / (mean > 4 ? mean : 4);
-        if (clip > 0.02 && factor > 0.85) factor = 0.85;               // do not let bright patches blow out just to reach the mean
-        if (fabs(mean - target) < 6 && clip < 0.02) { settled = 1; break; }
-        factor = pow(factor, 0.8); if (factor > 2.0) factor = 2.0; if (factor < 0.5) factor = 0.5;
-        double ne = e * factor; if (ne < 5) ne = 5; if (ne > 333) ne = 333;
-        if ((int)ne == (int)e) { settled = 1; break; }                   // pinned at a limit or as close as the steps allow
-        e = ne;
-    }
-    fprintf(stderr, "[camera] exposure LOCKED at %d x 100us = %.1f ms (mean luma %.0f, 99th percentile %.0f, clipped %.1f %%)%s\n", (int)e, e / 10.0, mean, p99, 100 * clip,
-            settled ? "" : "  [did not fully converge: judge the picture, or set exposure_mode = manual]");
-    if ((int)e >= 333 && mean < target - 15) fprintf(stderr, "[camera] note: at the 33 ms limit and still dark - add light, or accept a darker picture (a longer exposure would drop below 30 fps)\n");
-    return 0;
+// our own auto exposure, then locked so it stays put
+static int cam_soft_ae(struct vdIn *v, double target)
+{
+ double e = 80;
+ double mean = 0, clip = 0, p99 = 0;
+ int settled = 0;
+ fprintf(stderr, "[camera] searching exposure for mean luma %.0f (about 2 s) ...\n", target);
+ for (int it = 0; it < 16; it++)
+ {
+  v4l2SetControl(v, V4L2_CID_EXPOSURE_ABSOLUTE, (int)e);
+  for (int k = 0; k < 5; k++)
+   if (uvcGrab(v) < 0)
+   {
+    fprintf(stderr, "[camera] frame grab failed during the exposure search\n");
+    return -1;
+   } // a new exposure takes a few frames to show
+  if (!v->framebuffer || v->width < 16 || v->height < 16) return -1;
+  long hist[256] = {0}, n = 0;
+  for (int y = v->height / 10; y < v->height - v->height / 10; y += 3)
+   for (int x = v->width / 10; x < v->width - v->width / 10; x += 3)
+   {
+    hist[v->framebuffer[((long)y * v->width + x) * 2]]++;
+    n++;
+   }
+  double sum = 0;
+  for (int i = 0; i < 256; i++)
+   sum += (double)i * hist[i];
+  mean = sum / n;
+  long acc = 0;
+  p99 = 255;
+  for (int i = 0; i < 256; i++)
+  {
+   acc += hist[i];
+   if (acc >= 0.99 * n)
+   {
+    p99 = i;
+    break;
+   }
+  }
+  clip = 0;
+  for (int i = 250; i < 256; i++)
+   clip += hist[i];
+  clip /= n;
+  double factor = target / (mean > 4 ? mean : 4);
+  if (clip > 0.02 && factor > 0.85) factor = 0.85;
+  if (fabs(mean - target) < 6 && clip < 0.02)
+  {
+   settled = 1;
+   break;
+  }
+  factor = pow(factor, 0.8);
+  if (factor > 2.0) factor = 2.0;
+  if (factor < 0.5) factor = 0.5;
+  double ne = e * factor;
+  if (ne < 5) ne = 5;
+  if (ne > 333) ne = 333;
+  if ((int)ne == (int)e)
+  {
+   settled = 1;
+   break;
+  }
+  e = ne;
+ }
+ fprintf(stderr,
+         "Exposure set to %d x 100us = %.1f ms (brightness %.0f, top %.0f, washed out %.1f %%)%s\n",
+         (int)e, e / 10.0, mean, p99, 100 * clip,
+         settled ? "" : "  check the picture");
+ if ((int)e >= 333 && mean < target - 15)
+  fprintf(stderr, "Still dark at the longest exposure, add some light\n");
+ return 0;
 }
 
-static void camera_apply_settings(struct vdIn *v) {
-    char exposure_mode[16]; snprintf(exposure_mode, sizeof exposure_mode, "%s", CAM_EXPOSURE_MODE == 1 ? "manual" : "auto_lock");
-    char exposure_time[16]; snprintf(exposure_time, sizeof exposure_time, "%d", CAM_EXPOSURE_TIME);
-    char exposure_priority[16] = "0"; char exposure_target[16] = "115";
-    char wb[16], wb_temp[16]; snprintf(wb, sizeof wb, "%s", CAM_LOCK_WB_FOCUS ? "manual" : "auto"); snprintf(wb_temp, sizeof wb_temp, "%d", CAM_WB_TEMP_K);
-    char focus[16], focus_pos[16]; snprintf(focus, sizeof focus, "%s", CAM_LOCK_WB_FOCUS ? "manual" : "auto"); snprintf(focus_pos, sizeof focus_pos, "%d", CAM_FOCUS_POS);
-    struct { char val[24]; int set; } generic[sizeof cam_ctls / sizeof *cam_ctls]; memset(generic, 0, sizeof generic);
-    if (CAM_EXPOSURE_MODE == 1) { snprintf(generic[0].val, sizeof generic[0].val, "%d", CAM_BRIGHTNESS); generic[0].set = 1; }   // old fixed-manual setup also maxed brightness
-    else { strcpy(generic[0].val, "default"); generic[0].set = 1; }                                                            // controls persist between runs: start from the driver default
-    const char *path = getenv("ROBOSOCCER_CAM_CONF"); if (!path || !path[0]) path = "camera.conf";
-    FILE *f = fopen(path, "r");
-    if (!f) fprintf(stderr, "[camera] no %s: using built-in defaults\n", path);
-    else {
-        fprintf(stderr, "[camera] reading %s\n", path);
-        char line[256];
-        while (fgets(line, sizeof line, f)) {
-            char *h = strchr(line, '#'); if (h) *h = 0;
-            char *eq = strchr(line, '='); if (!eq) continue;
-            *eq = 0; char *k = line, *val = eq + 1;
-            while (*k == ' ' || *k == '\t') k++;
-            char *e = k + strlen(k); while (e > k && (e[-1] == ' ' || e[-1] == '\t')) *--e = 0;
-            while (*val == ' ' || *val == '\t') val++;
-            e = val + strlen(val); while (e > val && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\n' || e[-1] == '\r')) *--e = 0;
-            if (!*k || !*val) continue;
-            #define STR_KEY(K, DST) if (strcmp(k, K) == 0) { snprintf(DST, sizeof DST, "%s", val); continue; }
-            STR_KEY("exposure_mode", exposure_mode) STR_KEY("exposure_time", exposure_time) STR_KEY("exposure_priority", exposure_priority) STR_KEY("exposure_target", exposure_target)
-            STR_KEY("white_balance", wb) STR_KEY("white_balance_temp", wb_temp) STR_KEY("focus", focus) STR_KEY("focus_pos", focus_pos)
-            #undef STR_KEY
-            int found = 0;
-            for (unsigned j = 0; j < sizeof cam_ctls / sizeof *cam_ctls; j++) if (strcmp(k, cam_ctls[j].name) == 0) { snprintf(generic[j].val, sizeof generic[j].val, "%s", val); generic[j].set = 1; found = 1; }
-            if (!found) fprintf(stderr, "[camera] unknown key '%s' ignored\n", k);
-        }
-        fclose(f);
+static void camera_apply_settings(struct vdIn *v)
+{
+ char exposure_mode[16];
+ snprintf(exposure_mode, sizeof exposure_mode, "%s", CAM_EXPOSURE_MODE == 1 ? "manual" : "auto_lock");
+ char exposure_time[16];
+ snprintf(exposure_time, sizeof exposure_time, "%d", CAM_EXPOSURE_TIME);
+ char exposure_priority[16] = "0";
+ char exposure_target[16] = "115";
+ char wb[16], wb_temp[16];
+ snprintf(wb, sizeof wb, "%s", CAM_LOCK_WB_FOCUS ? "manual" : "auto");
+ snprintf(wb_temp, sizeof wb_temp, "%d", CAM_WB_TEMP_K);
+ char focus[16], focus_pos[16];
+ snprintf(focus, sizeof focus, "%s", CAM_LOCK_WB_FOCUS ? "manual" : "auto");
+ snprintf(focus_pos, sizeof focus_pos, "%d", CAM_FOCUS_POS);
+ struct
+ {
+  char val[24];
+  int set;
+ } generic[sizeof cam_ctls / sizeof *cam_ctls];
+ memset(generic, 0, sizeof generic);
+ if (CAM_EXPOSURE_MODE == 1)
+ {
+  snprintf(generic[0].val, sizeof generic[0].val, "%d", CAM_BRIGHTNESS);
+  generic[0].set = 1;
+ }
+ else
+ {
+  strcpy(generic[0].val, "default");
+  generic[0].set = 1;
+ }
+ const char *path = "camera.conf";
+ FILE *f = fopen(path, "r");
+ if (!f)
+  fprintf(stderr, "[camera] no %s: using built-in defaults\n", path);
+ else
+ {
+  fprintf(stderr, "[camera] reading %s\n", path);
+  char line[256];
+  while (fgets(line, sizeof line, f))
+  {
+   char *h = strchr(line, '#');
+   if (h) *h = 0;
+   char *eq = strchr(line, '=');
+   if (!eq) continue;
+   *eq = 0;
+   char *k = line, *val = eq + 1;
+   while (*k == ' ' || *k == '\t')
+    k++;
+   char *e = k + strlen(k);
+   while (e > k && (e[-1] == ' ' || e[-1] == '\t'))
+    *--e = 0;
+   while (*val == ' ' || *val == '\t')
+    val++;
+   e = val + strlen(val);
+   while (e > val && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\n' || e[-1] == '\r'))
+    *--e = 0;
+   if (!*k || !*val) continue;
+#define STR_KEY(K, DST)                                                                                                \
+ if (strcmp(k, K) == 0)                                                                                                \
+ {                                                                                                                     \
+  snprintf(DST, sizeof DST, "%s", val);                                                                                \
+  continue;                                                                                                            \
+ }
+   STR_KEY("exposure_mode", exposure_mode)
+   STR_KEY("exposure_time", exposure_time) STR_KEY("exposure_priority", exposure_priority)
+       STR_KEY("exposure_target", exposure_target) STR_KEY("white_balance", wb) STR_KEY("white_balance_temp", wb_temp)
+           STR_KEY("focus", focus) STR_KEY("focus_pos", focus_pos)
+#undef STR_KEY
+               int found = 0;
+   for (unsigned j = 0; j < sizeof cam_ctls / sizeof *cam_ctls; j++)
+    if (strcmp(k, cam_ctls[j].name) == 0)
+    {
+     snprintf(generic[j].val, sizeof generic[j].val, "%s", val);
+     generic[j].set = 1;
+     found = 1;
     }
-    const char *em = getenv("ROBOSOCCER_CAM_EXPOSURE");
-    if (em && (strcmp(em, "manual") == 0 || strcmp(em, "auto") == 0 || strcmp(em, "auto_lock") == 0)) snprintf(exposure_mode, sizeof exposure_mode, "%s", em);
-    fprintf(stderr, "[camera] applying:\n");
-    if (strcmp(exposure_mode, "manual") == 0) {
-        v4l2SetControl(v, V4L2_CID_EXPOSURE_AUTO, 1);
-        cam_set(v, "exposure_mode", V4L2_CID_EXPOSURE_AUTO, "1");
-        cam_set(v, "exposure_time(x100us)", V4L2_CID_EXPOSURE_ABSOLUTE, exposure_time);
-    } else if (strcmp(exposure_mode, "auto_lock") == 0) {
-        // software auto exposure: manual mode here, the exposure itself is searched at the END of this function (after brightness/WB are applied) by measuring real frames
-        v4l2SetControl(v, V4L2_CID_EXPOSURE_AUTO, 1);
-        cam_set(v, "exposure_mode(manual, searched below)", V4L2_CID_EXPOSURE_AUTO, "1");
-    } else {
-        // the order the v4l GUI needed: manual first, then aperture priority (auto exposure)
-        v4l2SetControl(v, V4L2_CID_EXPOSURE_AUTO, 1);
-        cam_set(v, "exposure_mode(aperture)", V4L2_CID_EXPOSURE_AUTO, "3");
-        cam_set(v, "exposure_priority", V4L2_CID_EXPOSURE_AUTO_PRIORITY, exposure_priority);   // 0 = exposure may not lengthen and slow the frame rate (keeps 30 fps)
-    }
-    for (unsigned j = 0; j < sizeof cam_ctls / sizeof *cam_ctls; j++) if (generic[j].set) cam_set(v, cam_ctls[j].name, cam_ctls[j].cid, generic[j].val);
-    if (strcmp(wb, "manual") == 0) { cam_set(v, "white_balance_auto", V4L2_CID_AUTO_WHITE_BALANCE, "0"); cam_set(v, "white_balance_temp", V4L2_CID_WHITE_BALANCE_TEMPERATURE, wb_temp); }
-    else cam_set(v, "white_balance_auto", V4L2_CID_AUTO_WHITE_BALANCE, "1");
-    if (strcmp(focus, "manual") == 0) { cam_set(v, "focus_auto", V4L2_CID_FOCUS_AUTO, "0"); cam_set(v, "focus_pos", V4L2_CID_FOCUS_ABSOLUTE, focus_pos); }
-    else cam_set(v, "focus_auto", V4L2_CID_FOCUS_AUTO, "1");
-    if (strcmp(exposure_mode, "auto_lock") == 0) cam_soft_ae(v, atof(exposure_target));
+   if (!found) fprintf(stderr, "[camera] unknown key '%s' ignored\n", k);
+  }
+  fclose(f);
+ }
+ fprintf(stderr, "[camera] applying:\n");
+ if (strcmp(exposure_mode, "manual") == 0)
+ {
+  v4l2SetControl(v, V4L2_CID_EXPOSURE_AUTO, 1);
+  cam_set(v, "exposure_mode", V4L2_CID_EXPOSURE_AUTO, "1");
+  cam_set(v, "exposure_time(x100us)", V4L2_CID_EXPOSURE_ABSOLUTE, exposure_time);
+ }
+ else if (strcmp(exposure_mode, "auto_lock") == 0)
+ {
+  v4l2SetControl(v, V4L2_CID_EXPOSURE_AUTO, 1);
+  cam_set(v, "exposure_mode(manual, searched below)", V4L2_CID_EXPOSURE_AUTO, "1");
+ }
+ else
+ {
+  v4l2SetControl(v, V4L2_CID_EXPOSURE_AUTO, 1);
+  cam_set(v, "exposure_mode(aperture)", V4L2_CID_EXPOSURE_AUTO, "3");
+  cam_set(v, "exposure_priority", V4L2_CID_EXPOSURE_AUTO_PRIORITY,
+          exposure_priority); // do not let exposure slow the frame rate
+ }
+ for (unsigned j = 0; j < sizeof cam_ctls / sizeof *cam_ctls; j++)
+  if (generic[j].set) cam_set(v, cam_ctls[j].name, cam_ctls[j].cid, generic[j].val);
+ if (strcmp(wb, "manual") == 0)
+ {
+  cam_set(v, "white_balance_auto", V4L2_CID_AUTO_WHITE_BALANCE, "0");
+  cam_set(v, "white_balance_temp", V4L2_CID_WHITE_BALANCE_TEMPERATURE, wb_temp);
+ }
+ else
+  cam_set(v, "white_balance_auto", V4L2_CID_AUTO_WHITE_BALANCE, "1");
+ if (strcmp(focus, "manual") == 0)
+ {
+  cam_set(v, "focus_auto", V4L2_CID_FOCUS_AUTO, "0");
+  cam_set(v, "focus_pos", V4L2_CID_FOCUS_ABSOLUTE, focus_pos);
+ }
+ else
+  cam_set(v, "focus_auto", V4L2_CID_FOCUS_AUTO, "1");
+ if (strcmp(exposure_mode, "auto_lock") == 0) cam_soft_ae(v, atof(exposure_target));
 }
 
 struct vdIn *initCam(const char *videodevice, int width, int height)
@@ -2507,15 +2567,13 @@ struct vdIn *initCam(const char *videodevice, int width, int height)
 	unsigned char *p = NULL;
 	int hwaccel = 1;
 	const char *mode = NULL;
-	int format = V4L2_PIX_FMT_MJPEG; // Was V4L2_PIX_FMT_YUYV
-	if (getenv("ROBOSOCCER_FORCE_YUYV")!=NULL) // Here just in case, but we're not going back
-    format = V4L2_PIX_FMT_YUYV;
-  int i;					
-	int grabmethod = 1;
+        int format = V4L2_PIX_FMT_MJPEG;
+        int i;
+        int grabmethod = 1;
 	int fps = 30;
 	unsigned char frmrate = 0;
-  char avifilename[1024]="video.avi";
-	int queryformats = 0;
+        char avifilename[1024] = "video.avi";
+        int queryformats = 0;
 	int querycontrols = 0;
 	int readconfigfile = 0;
 	char *separateur;
@@ -2535,17 +2593,11 @@ struct vdIn *initCam(const char *videodevice, int width, int height)
 			 grabmethod, &avifilename[0]) < 0)
 		return(NULL);
 
-	// We lock auto-white-balance/auto-exposure/continuous-autofocus to fixed
-	// values. Not every camera supports every one of these controls.
-  // v4l2SetControl already no-ops safely when a control doesn't exist,
-  // so either way, it's safe to call
-	camera_apply_settings(videoIn);   // camera.conf (+ built-in defaults from camConfig.h)
+        // lock white balance, exposure and focus so colours stay stable
+        camera_apply_settings(videoIn);
 
-	return(videoIn);		// Successfully opened a video device
+        return(videoIn);		// Successfully opened a video device
 }
-
-#define TS_MS(a, b) (((b).tv_sec - (a).tv_sec) * 1000.0 + ((b).tv_nsec - (a).tv_nsec) / 1e6)
-#define FPS_WINDOW 30
 
 void getFrame(struct vdIn *videoIn, int sx, int sy)
 {
@@ -2554,95 +2606,19 @@ void getFrame(struct vdIn *videoIn, int sx, int sy)
  */
     double dtime;
 
-	// Detailed timing breakdown for the 'f' FPS readout. We print time blocked waiting for the
-	// camera (uvcGrab), time converting YUYV->RGB, and "everything else" =
-	// time since the previous getFrame() returned (blob detection, AI,
-	// drawing, logging, GL). If "wait" is prominent, the camera is the bottleneck
-	// (exposure / auto-exposure); if "other" is prominent, our processing is.
-	extern double g_dbg_dqbuf_ms, g_dbg_decode_ms, g_dbg_kernel_dt_ms;
-	extern unsigned g_dbg_seq_gap_total;
-	static struct timespec t_prev_end = {0, 0};
-	struct timespec t0, t1_, t2_;
-	clock_gettime(CLOCK_MONOTONIC, &t0);
-
 	// Grab a frame from the video device
 	if (uvcGrab(videoIn) < 0) {
 		fprintf(stderr,"getFrame(): There was an error grabbing the frame from the webcam.\n");
 		return;
 	}
-	clock_gettime(CLOCK_MONOTONIC, &t1_);
-  yuyv_to_rgb(videoIn, sx, sy); 
-  videoIn->getPict = 0;
-	clock_gettime(CLOCK_MONOTONIC, &t2_);
+    yuyv_to_rgb(videoIn, sx, sy); 
+    videoIn->getPict = 0;
 
-  static double sum_wait = 0, sum_conv = 0, sum_other = 0, sum_dq = 0, sum_dec = 0, sum_kdt = 0;
-  static int n_t = 0;
-  if (t_prev_end.tv_sec != 0) {
-      sum_other += TS_MS(t_prev_end, t0);
-      sum_wait += TS_MS(t0, t1_);
-      sum_conv += TS_MS(t1_, t2_);
-      sum_dq += g_dbg_dqbuf_ms;
-      sum_dec += g_dbg_decode_ms;
-      sum_kdt += g_dbg_kernel_dt_ms;
-      n_t++;
-      if (n_t == 60) {
-          if (printFPS) {
-              fprintf(stderr, "frame budget (avg of 60): wait-for-camera %.1f ms | yuyv->rgb %.1f ms | our processing+display %.1f ms\n",
-                      sum_wait / n_t, sum_conv / n_t, sum_other / n_t);
-              fprintf(stderr, "   inside grab: DQBUF block %.1f ms | memcpy+jpeg_decode %.1f ms | kernel frame spacing %.1f ms | frames dropped by driver so far: %u\n",
-                      sum_dq / n_t, sum_dec / n_t, sum_kdt / n_t, g_dbg_seq_gap_total);
-              {
-                  unsigned bt_calls, bt_over; double bt_avg, bt_max;
-                  drive_get_bt_stats(&bt_calls, &bt_over, &bt_avg, &bt_max);
-                  fprintf(stderr, "   BT commands (last 60 frames): %u sent, %u overwritten before sending | BT call time avg %.0f ms, max %.0f ms\n",
-                          bt_calls, bt_over, bt_avg, bt_max);
-              }
-              long rss_pages = 0;
-              // We read this special linux file to get stats about ourselves. Note that this is only
-              // called every 60 frames, ~2 seconds, so it's not a performance issue. If any of these
-              // numbers suddenly spike, then something might be very wrong. Be sure that whatever is
-              // causing said spike is intentional. I needed this to verify OpenMP was actually doing
-              // its thing
-              FILE *sm = fopen("/proc/self/statm", "r");
-              if (sm) {
-                long sz;
-                if (fscanf(sm, "%ld %ld", &sz, &rss_pages) != 2)
-                  rss_pages = 0;
-                fclose(sm);
-              }
-              fprintf(stderr, "   our processing split (avg ms/frame): bg-subtract %.1f | field-unwarp %.1f | blob-detect %.1f | AI(track+logic+log) %.1f | render-blobs %.1f | display/GL %.1f || blobs=%d  RSS=%ld MB  OpenMP threads=%d\n",
-                      g_stage_ms[ST_BGSUB] / n_t, g_stage_ms[ST_UNWARP] / n_t, g_stage_ms[ST_BLOBS] / n_t,
-                      g_stage_ms[ST_AI] / n_t, g_stage_ms[ST_RENDER] / n_t, g_stage_ms[ST_DISPLAY] / n_t,
-                      g_dbg_nblobs, rss_pages * 4096 / (1024 * 1024),
-                      OPENMP_THREADS);
-          }
-          for (int k = 0; k < ST_N; k++)
-            g_stage_ms[k] = 0;
-          sum_wait = sum_conv = sum_other = sum_dq = sum_dec = sum_kdt = 0;
-          n_t = 0;
-      }
-  }
-  t_prev_end = t2_;
-
-	// Print FPS if needed. This used to print frameNo / (whole seconds since
-	// time1), a running average from program start.
-	frameNo++;
-  static struct timespec stamps[FPS_WINDOW];
-  static int nstamps = 0, head = 0;
-  struct timespec now;
-  clock_gettime(CLOCK_MONOTONIC, &now);
-  if (nstamps == FPS_WINDOW) {
-      struct timespec old = stamps[head];
-      double span = (now.tv_sec - old.tv_sec) + (now.tv_nsec - old.tv_nsec) / 1e9;
-      if (printFPS && span > 0)
-          fprintf(stderr, "FPS= %.1f (last %d frames, %.0f ms/frame)\n",
-                  (FPS_WINDOW) / span, FPS_WINDOW, 1000.0 * span / FPS_WINDOW);
-  } else {
-      nstamps++;
-  }
-  stamps[head] = now;
-  head = (head + 1) % FPS_WINDOW;
-  (void)dtime;
+	// Print FPS if needed.
+    frameNo++;
+    time(&time2);
+    dtime=difftime(time2,time1);
+    if (printFPS) fprintf(stderr,"FPS= %f\n",(double)frameNo/dtime);
 }
 
 void closeCam(struct vdIn *videoIn)

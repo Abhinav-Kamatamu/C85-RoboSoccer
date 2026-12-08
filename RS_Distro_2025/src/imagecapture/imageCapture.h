@@ -87,12 +87,8 @@ struct displayList{
         struct displayList *next;
 };
 
-// Startup
-// coloursCalFile: NULL for the default (colours.dat), or a path to a
-// specific saved calibration to load/save instead (see coloursFile in
-// imageCapture.c).
 int imageCaptureStartup(char *devName, int rx, int ry, int own_col, int ai_mode, const char *coloursCalFile, int logItems);
-const char *log_dir_get(void); // This run's .local/logs/<timestamp> directory, valid once imageCaptureStartup() has run
+const char *log_dir_get(void); // folder for this run
 
 // OpenGL, GLUT, and main loop
 void initGlut(char* winName);

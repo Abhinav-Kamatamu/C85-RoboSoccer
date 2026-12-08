@@ -18,7 +18,7 @@
  * ********************************************************************************************************************/
 #include "btcomm.h"
 #include <poll.h>  // BT_read_gyro()'s bounded reply wait
-#include <sys/time.h>  // struct timeval for the SO_RCVTIMEO socket timeout below
+#include <sys/time.h>
 					     
 //#define __BT_debug			// Uncomment to trigger printing of BT messages for debug purposes
 
@@ -59,35 +59,12 @@ int BT_open(const char *device_id)
        perror("Connection attempt failed ");
        return(-1);
  }
- // Found 2026-12-03 on real hardware: every BT_* function here (BT_turn,
- // BT_all_stop, BT_motor_port_start, etc.) does a raw blocking read() on
- // this socket with NO timeout and no error check - confirmed via gdb on
- // a frozen real run, bt_thread_fn was permanently stuck inside
- // BT_motor_port_start()'s read(), waiting for an EV3 reply that never
- // arrived. Since this is the ONLY thread allowed to touch the BT socket
- // (see drive.h's own comment), that one lost reply wedged it forever -
- // no future command, including a stop, could ever be sent again. A
- // socket-level receive timeout here covers every read() on this fd at
- // once, without needing to patch each of the ~15 BT_* functions
- // individually. 1s is generous versus normal round-trip time (the
- // drive_get_bt_stats() diagnostic has shown these completing in low
- // tens of ms) but short enough that bt_thread_fn recovers and keeps
- // processing the command queue instead of dying on one dropped reply.
+ // a reply that never comes would freeze us, so give the socket a timeout
  struct timeval rcv_timeout = { .tv_sec = 1, .tv_usec = 0 };
  setsockopt(*socket_id, SOL_SOCKET, SO_RCVTIMEO, &rcv_timeout, sizeof(rcv_timeout));
  return 0;
 }
 
-int BT_open_offline(void)
-{
- socket_id=(int*)malloc(sizeof(int));
- if (socket_id==NULL) return(-1);
- *socket_id = socket(AF_BLUETOOTH, SOCK_STREAM, BTPROTO_RFCOMM);
- if (*socket_id<0) { free(socket_id); socket_id=NULL; return(-1); }
- fcntl(*socket_id, F_SETFL, O_NONBLOCK);
- fprintf(stderr,"BT_open_offline(): created an unconnected, non-blocking socket, not attempting to reach any device.\n");
- return 0;
-}
 
 
 int BT_close()
@@ -1378,15 +1355,7 @@ int BT_read_gyro(char sensor_port, int reset, int *angle, int *rate){
 #endif
 
  write(*socket_id,&cmd_string[0],cmdlen);
- // Was `while(read(*socket_id,&reply[0],1023)==0);` - a plain blocking
- // read with NO timeout. If no gyro is physically present at this port
- // the brick never replies and this blocked forever - confirmed live
- // 2026-12-01 (the one BT thread every other command is now serialized
- // through got stuck in here, freezing the whole program, not just this
- // sensor read). Bounded with poll() instead - 300ms is generous for a
- // normal reply (everything else here is sub-100ms) and short enough
- // that a genuinely missing/unresponsive sensor fails fast instead of
- // wedging the one shared BT thread.
+ // wait for the reply with a limit
  {
      struct pollfd pfd = { .fd = *socket_id, .events = POLLIN };
      int pr = poll(&pfd, 1, 300);
@@ -2095,28 +2064,11 @@ int BT_restore_previous_display(int no){
 }
 
 int BT_turn_speed(char lport, char lspeed, char rport, char rspeed){
- ////////////////////////////////////////////////////////////////////////////////////////////////
- //
- // Same as BT_turn(), except it sets regulated SPEED instead of open-loop POWER. The EV3 closes
- // the loop against the motor's own encoder, so the actual cm/s this produces stays consistent
- // as the battery drains over a match. BT_turn's power percentage doesn't have that guarantee,
- // since the same power level pulls a slower actual speed as voltage drops.
- //
- // Speed must be in [-100, 100]
- //
- // Inputs: port identifier of left port
- //         speed for left port in [-100, 100]
- //         port identifier of right port
- //         speed for right port in [-100, 100]
- //
- // Returns: 0 on success
- //          -1 otherwise
- //////////////////////////////////////////////////////////////////////////////////////////////////
+ // same as BT_turn but the brick holds the speed with its encoders
  void *p;
  unsigned char *cp;
  char reply[1024];
  unsigned char cmd_string[20]={0x12,0x00, 0x00,0x00, 0x00,  0x00,0x00,  0xA5,      0x00,    0x00,      0x81,0x00,    0xA5,     0x00,     0x00, 0x81,0x00,  0xA6,    0x00,   0x00};
- //                          |length-2| | cnt_id | |type| | header |  |set speed| |layer|  |lport id|  |speed| |set speed| |layer| |rport id| |speed|     |start|  |layer| |port ids|
 
  if (lspeed>100||lspeed<-100||rspeed>100||rspeed<-100)
  {
@@ -2136,11 +2088,9 @@ int BT_turn_speed(char lport, char lspeed, char rport, char rspeed){
  cmd_string[2]=*cp;
  cmd_string[3]=*(cp+1);
 
- //set up speed and port for left motor
  cmd_string[9]=lport;
  cmd_string[11]=lspeed;
 
- //set up speed and port for right motor
  cmd_string[14] = rport;
  cmd_string[16] = rspeed;
 
@@ -2174,24 +2124,12 @@ int BT_turn_speed(char lport, char lspeed, char rport, char rspeed){
 }
 
 int BT_read_battery_voltage(double *volts){
- ////////////////////////////////////////////////////////////////////////////////////////////////
- //
- // Reads the EV3 brick's own battery voltage (opUI_READ, GET_VBATT).
- //
- // Unlike BT_turn's power percentage, or BT_turn_speed's regulated speed , this tells you directly
- // what the battery is doing.
- //
- // Inputs: pointer to a double that receives the voltage. Must be non-NULL.
- //
- // Returns: 0 on success
- //          -1 otherwise
- //////////////////////////////////////////////////////////////////////////////////////////////////
+ // battery voltage of the brick
  void *p;
  unsigned char *cp;
  char reply[1024];
  float v;
  unsigned char cmd_string[10]={0x08,0x00, 0x00,0x00, 0x00,  0x04,0x00,  0x81,     0x01,    0x60};
- //                          |length-2| | cnt_id | |type| | header |  |UI_READ| |GET_VBATT| |global var 0|
 
  if (volts==NULL)
  {
@@ -2225,61 +2163,6 @@ int BT_read_battery_voltage(double *volts){
  }
  else{
   fprintf(stderr,"BT_read_battery_voltage command(): Command failed\n");
-  return(-1);
- }
-
- return(0);
-}
-
-
-int BT_read_battery_pct(int *pct){
- ////////////////////////////////////////////////////////////////////////////////////////////////
- //
- // Reads the EV3 brick's own battery level as a percentage (opUI_READ, GET_LBATT). This is the same
- // quantity the brick's own screen shows as the battery icon's fill level.
- //
- // Inputs: pointer to an int that receives the percentage. Must be non-NULL.
- //
- // Returns: 0 on success
- //          -1 otherwise
- //////////////////////////////////////////////////////////////////////////////////////////////////
- void *p;
- unsigned char *cp;
- char reply[1024];
- unsigned char cmd_string[10]={0x08,0x00, 0x00,0x00, 0x00,  0x01,0x00,  0x81,     0x12,    0x60};
- //                          |length-2| | cnt_id | |type| | header |  |UI_READ| |GET_LBATT| |global var 0|
-
- if (pct==NULL)
- {
-  fprintf(stderr,"BT_read_battery_pct: pct pointer must not be NULL\n");
-  return(-1);
- }
-
- // Set message count id
- p=(void *)&message_id_counter;
- cp=(unsigned char *)p;
- cmd_string[2]=*cp;
- cmd_string[3]=*(cp+1);
-
-#ifdef __BT_debug
- fprintf(stderr,"BT_read_battery_pct command string:\n");
- for(int i=0; i<10; i++)
- {
-  fprintf(stderr,"%X, ",cmd_string[i]&0xff);
- }
- fprintf(stderr,"\n");
-#endif
-
- write(*socket_id,&cmd_string[0],10);
- read(*socket_id,&reply[0],1023);
-
- message_id_counter++;
-
- if (reply[4]==0x02){
-  *pct=(int)(unsigned char)reply[5];
- }
- else{
-  fprintf(stderr,"BT_read_battery_pct command(): Command failed\n");
   return(-1);
  }
 
