@@ -146,6 +146,10 @@ typedef struct {
     // ---- defence FSM (defence.c) ----
     DefenceFsm defence;
     int defence_was_active;
+
+    int trap_fix, trap_fix_sign, trap_tries;
+    double trap_fix_t, trap_fix_prog_t, trap_fix_psi, trap_near_t, trap_away_t;
+    Vec2 trap_fix_pos, trap_try_ball;
 } Brain;
 
 typedef struct {
@@ -175,6 +179,7 @@ typedef struct {
     int overlap_active;           // body-overlap reflex fired
     int wall_limited;             // wall safety filter: 1 speed capped, 2 stopped
     int swing_stage, trap_stage, fallback_phase, fallback_tries;
+    int trap_kind, trap_tries, trap_fix;
     double plan_t_us, ball_sigma, ball_age, v_gain, w_gain;
 } BrainDbg;
 

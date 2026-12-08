@@ -528,6 +528,52 @@ int plan_shot(const PlanIn *in, Plan *out) {
     // ---- wall trap: ball on a N/S wall, or on an E/W wall between the corner and the goal ----
     {
         double dist_north = in->ball_pos.y - f->min.y, dist_south = f->max.y - in->ball_pos.y;
+        {
+            int their_low = !f->own_at_low_x;
+            double dist_their = their_low ? in->ball_pos.x - (f->min.x + f->depth) : (f->max.x - f->depth) - in->ball_pos.x;
+            double wall_len = (f->max.x - f->depth) - (f->min.x + f->depth), height = f->max.y - f->min.y, hb = 0.5 * BOT_FULL_WIDTH_CM + WALL_TRAP_CORNER_PAD_CM;
+            double y_frac = (in->ball_pos.y - f->min.y) / height, their_x = field_inner_x(f, 0);
+            Vec2 to_their = {their_low ? -1.0 : 1.0, 0};
+            if (!force_bank && dist_their < WALL_TRAP_END_FRAC * wall_len && fmin(dist_north, dist_south) < WALL_TRAP_EW_CORNER_FRAC * height) {
+                double ny = dist_north < dist_south ? 1.0 : -1.0, y_line = (ny > 0 ? f->min.y : f->max.y) + ny * hb;
+                Vec2 S = {in->ball_pos.x - to_their.x * PLAN_STANDOFF_MIN_CM, y_line}, R = {their_x, in->ball_pos.y};
+                Seg seg = {in->ball_pos, R};
+                n_cand++;
+                consider(in, PLAN_WALL_TRAP, 0, to_their, R, R, &seg, 1, 0.0, obs, nobs, out, &n_feasible, &S);
+                if (out->kind == PLAN_WALL_TRAP) {
+                    out->line_off = (Vec2){0, y_line - in->ball_pos.y};
+                    out->trap_corner = 1;
+                    out->trap_kind = TRAP_CORNER;
+                    out->n_cand = n_cand;
+                    out->n_feasible = n_feasible;
+                    return 1;
+                }
+            }
+            int scoop_zone = (y_frac >= WALL_TRAP_EW_CORNER_FRAC && y_frac <= WALL_TRAP_EW_GOAL_FRAC)
+                          || (y_frac >= 1.0 - WALL_TRAP_EW_GOAL_FRAC && y_frac <= 1.0 - WALL_TRAP_EW_CORNER_FRAC);
+            if (!force_bank && dist_their < WALL_TRAP_BAND_CM && scoop_zone) {
+                double uy = in->ball_pos.y < f->mid_y ? 1.0 : -1.0, x_line = their_x - to_their.x * hb;
+                double run = uy > 0 ? in->ball_pos.y - (f->min.y + hb) : (f->max.y - hb) - in->ball_pos.y;
+                Vec2 a = {to_their.x * sin(WALL_TRAP_SCOOP_ENTRY_RAD), uy * cos(WALL_TRAP_SCOOP_ENTRY_RAD)};
+                Vec2 catch_pt = {x_line, in->ball_pos.y - uy * WALL_TRAP_SCOOP_CATCH_CM};
+                Vec2 S = {catch_pt.x - a.x * WALL_TRAP_SCOOP_LEAD_CM, catch_pt.y - a.y * WALL_TRAP_SCOOP_LEAD_CM};
+                if (run >= WALL_TRAP_SCOOP_MIN_RUN_CM && field_robot_ok(f, S, WALL_TRAP_SCOOP_MARGIN_CM)) {
+                    Vec2 u = {0, uy}, R = {in->ball_pos.x, f->mid_y};
+                    Seg seg = {in->ball_pos, R};
+                    n_cand++;
+                    consider(in, PLAN_WALL_TRAP, 0, u, R, R, &seg, 1, 0.0, obs, nobs, out, &n_feasible, &S);
+                    if (out->kind == PLAN_WALL_TRAP) {
+                        out->approach_heading = atan2(a.y, a.x);
+                        out->line_off = (Vec2){x_line - in->ball_pos.x, 0};
+                        out->trap_nudge = 1;
+                        out->trap_kind = TRAP_SCOOP;
+                        out->n_cand = n_cand;
+                        out->n_feasible = n_feasible;
+                        return 1;
+                    }
+                }
+            }
+        }
         if (!force_bank && fmin(dist_north, dist_south) < WALL_TRAP_BAND_CM
             && in->ball_pos.x > f->min.x + f->depth && in->ball_pos.x < f->max.x - f->depth) {
             Vec2 inward = {0, dist_north < dist_south ? 1.0 : -1.0}, u = {0, -inward.y};
@@ -554,6 +600,7 @@ int plan_shot(const PlanIn *in, Plan *out) {
             consider(in, PLAN_WALL_TRAP, 0, u, rest, rest, &seg, 1, 0.0, obs, nobs, out, &n_feasible, NULL);
             if (out->kind == PLAN_WALL_TRAP) {
                 out->trap_nudge = (dist_west < dist_east) != f->own_at_low_x;
+                out->trap_kind = TRAP_EW;
                 out->n_cand = n_cand;
                 out->n_feasible = n_feasible;
                 return 1;
@@ -571,7 +618,7 @@ int plan_shot(const PlanIn *in, Plan *out) {
             }
             Vec2 u = {-n.x, -n.y}, R = {in->ball_pos.x + n.x * 20.0, in->ball_pos.y + n.y * 20.0}; Seg sg = {in->ball_pos, R};
             n_cand++; consider(in, PLAN_WALL_TRAP, 0, u, R, R, &sg, 1, 0.0, obs, nobs, out, &n_feasible, &S);
-            if (out->kind == PLAN_WALL_TRAP) { out->line_off = off; out->trap_corner = 1; out->n_cand = n_cand; out->n_feasible = n_feasible; return 1; }
+            if (out->kind == PLAN_WALL_TRAP) { out->line_off = off; out->trap_corner = 1; out->trap_kind = TRAP_EW; out->n_cand = n_cand; out->n_feasible = n_feasible; return 1; }
         }
     }
 
