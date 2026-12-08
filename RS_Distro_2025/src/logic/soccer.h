@@ -116,6 +116,11 @@ typedef struct {
     double cap_phase_t; int cap_state;   // capture through the funnel tips: 0 centring, 1 inside, 2 backing off
     Blitz blitz; int blitz_active;
     Guard guard; int guard_active;
+    double recover_v;                  // back-off speed, fixed when the stall is detected
+    int stall_frames, stall_driving;   // frames in the stall window / with a real drive command
+    // ---- kickoff charge (soccer.c) ----
+    double last_step_t;           // last brain_step: a gap means play was just (re)started
+    double kick_arm_t, charge_t0; Vec2 charge_ball;
     double kf_psi, kf_p, kf_t;   // heading Kalman filter (motor commands + camera)
     int tp_calls, tp_found; // how often it was asked, and how often it found a route (a planner that silently fails falls back to the old approach)
     double tp_gear_t;

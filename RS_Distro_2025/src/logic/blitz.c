@@ -1,6 +1,7 @@
 #include "blitz.h"
 #include "config.h"
 #include "plantmap.h"
+#include "settings.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,8 +24,8 @@ static double env_wall_line(void) {   // distance of our centre line from the wa
 }
 
 void blitz_params_default(BlitzParams *p) {
-    // 2026-12-07 evening: cross-entropy search in .local/new/sim3 with the motor model REFITTED on game driving (turns half as sharply as the calibration said); rev_deg set by hand
-    *p = (BlitzParams){.k_theta = 0.224, .k_head = 4.764, .curve_slow = 2.867, .v_max = 0.991, .v_floor = 0.605, .v_near = 0.845, .near_cm = 45.090, .lat_slow = 5.498, .side_cm = 113.859, .back_cm = 22.955, .hold_k = 1.220, .hold_turn = 0.260, .v_carry = 0.983, .stop_margin = -3.537, .kick_range = 38.364, .tol_scale = 0.466, .lead_s = 0.650, .turn_max = 0.775, .clear_cm = 27.753, .rev_deg = 163.000, .rev_run = 26.864};
+    // cross-entropy search in .local/new/sim3 (motor model fitted on game driving); 2026-12-08: all the speed limits raised to full (v_max, v_near, v_carry 1.0, v_floor .85) - faster to the ball in the sim and no worse at scoring
+    *p = (BlitzParams){.k_theta = 0.224, .k_head = 4.764, .curve_slow = 2.867, .v_max = 1.0, .v_floor = 0.85, .v_near = 1.0, .near_cm = 45.090, .lat_slow = 5.498, .side_cm = 113.859, .back_cm = 22.955, .hold_k = 1.220, .hold_turn = 0.260, .v_carry = 1.0, .stop_margin = -3.537, .kick_range = 38.364, .tol_scale = 0.466, .lead_s = 0.650, .turn_max = 0.775, .clear_cm = 27.753, .rev_deg = 163.000, .rev_run = 26.864};
 }
 
 void blitz_init(Blitz *z) {
@@ -106,6 +107,27 @@ static double open_aim(Blitz *z, const BlitzIn *in, Vec2 ball, Vec2 aim, double 
     return best_y;
 }
 
+double blitz_clear_heading(const BlitzIn *in, Vec2 ball, double toward) {
+    double fwd = toward > 0 ? 0.0 : M_PI, best = -1e9, best_a = fwd;
+    const double offs[2] = {settings()->clear_angle, -settings()->clear_angle};   // forward and across: off a side wall and on into their half
+    for (int i = 0; i < 2; i++) {
+        double a = fwd + offs[i];
+        Vec2 to = {ball.x + cos(a) * 45.0, ball.y + sin(a) * 45.0};
+        double score = fmin(lane_gap(in, ball, to), 20.0) - 5.0 * fabs(wrap(a - in->psi));
+        if (score > best) {
+            best = score;
+            best_a = a;
+        }
+    }
+    return wrap(best_a);
+}
+
+int blitz_must_clear(const Field *f, const BlitzIn *in, Vec2 ball) {
+    double their_x = f->own_at_low_x ? f->max.x : f->min.x, mid = 0.5 * (f->min.x + f->max.x);
+    double toward = their_x > mid ? 1.0 : -1.0;
+    return settings()->clear && in->opp_valid && (ball.x - mid) * toward < -settings()->clear_depth && dist(in->opp, ball) < settings()->clear_opp_cm;
+}
+
 // Shot direction for the ball: at the goal, but turned so that the place we must come from is inside the field
 static double shot_direction(const Field *f, Vec2 ball, Vec2 aim) {
     double want = atan2(aim.y - ball.y, aim.x - ball.x);
@@ -143,9 +165,12 @@ static Motion blitz_decide(Blitz *z, const BlitzIn *in) {
         z->stall_t0 = now;
         z->stall_ref = self;
     }
-    if (z->stall_t0 == 0 || dist(self, z->stall_ref) > 4.0 || z->mode == 3) {
+    int against_them = settings()->clash && in->opp_valid && dist(self, in->opp) < OPP_CONTACT_CM;
+    if (z->mode == 5 && against_them) z->mode = 0;
+    if (z->stall_t0 == 0 || dist(self, z->stall_ref) > 4.0 || fabs(wrap(psi - z->stall_psi)) > 0.3 || z->mode == 3 || against_them || (settings()->clash && fabs(in->v) < 8.0)) {
         z->stall_t0 = now;
         z->stall_ref = self;
+        z->stall_psi = psi;
     } else if (now - z->stall_t0 > 0.8) {
         z->mode = 5;
         z->mode_t = now;
@@ -207,7 +232,14 @@ static Motion blitz_decide(Blitz *z, const BlitzIn *in) {
             aim_psi = ra >= rb ? side_a : side_b;
         } else
             z->round_side = 0;
+        // BLOCKED IN OUR OWN HALF with them close: do not try to dribble round - kick it forward off a side wall
+        int clearing = blocked && blitz_must_clear(f, in, ball);
+        if (clearing) aim_psi = blitz_clear_heading(in, ball, toward);
         double err = wrap(aim_psi - psi);
+        if (clearing && in->swinger && fabs(err) < 0.40 && kick_f < reach + 1.0 && fabs(bl) < 4.5 && now - z->last_kick_t > 1.0) {
+            z->kick = 1;
+            z->last_kick_t = now;
+        }
         double ball_to_goal = hypot(aim.x - ball.x, aim.y - ball.y);
         double tol = clamp(p->tol_scale * atan2(0.5 * GOAL_SCORE_WIDTH_CM - BALL_RADIUS_CM, fmax(ball_to_goal, 10.0)), 0.035, 0.35);
         double nose_gap = (mouth_x - (self.x + TIP_F * c)) * toward;   // free distance from the teeth to the mouth line
@@ -248,7 +280,7 @@ static Motion blitz_decide(Blitz *z, const BlitzIn *in) {
                 z->last_kick_t = now;
                 return (Motion){0, 0};
             }
-            if (nose_gap < 2.0 && fabs(err) >= 0.12) return blitz_motion_from(0.0, err > 0 ? 0.30 : -0.30);
+            if (nose_gap < 2.0 && fabs(err) >= 0.12) return blitz_motion_from(0.0, err > 0 ? settings()->align_turn : -settings()->align_turn);
         }
         if (v <= 0) return blitz_motion_from(-0.35, turn);   // nose at the line and not lined up: ease back while turning
         return blitz_motion_from(v, turn);
@@ -283,7 +315,7 @@ static Motion blitz_decide(Blitz *z, const BlitzIn *in) {
         } else
             return blitz_motion_from(-0.55, 0.0);
     }
-    if (bf > 8.0 && bf < TIP_F + 2.0 && fabs(bl) > p->lat_slow && fabs(bl) < 8.5 && away < 8.0 && in->v > 5.0) {
+    if (!(settings()->clash && contested) && bf > 8.0 && bf < TIP_F + 2.0 && fabs(bl) > p->lat_slow && fabs(bl) < 8.5 && away < 8.0 && in->v > 5.0) {
         z->mode = 4;
         z->mode_t = now;
         return blitz_motion_from(-0.55, 0.0);
@@ -306,7 +338,7 @@ static Motion blitz_decide(Blitz *z, const BlitzIn *in) {
             // go (back) to the spot square behind it
             Vec2 stage = {ball.x - toward * 36.0, clamp(ball.y, f->min.y + 14.0, f->max.y - 14.0)};
             double sx = stage.x - self.x, sy = stage.y - self.y, r = hypot(sx, sy);
-            if (r < 6.0 || (ahead_x > 24.0 && fabs(side_y) < 6.0)) return blitz_motion_from(0.0, herr > 0 ? 0.28 : -0.28);   // there: turn square
+            if (r < 6.0 || (ahead_x > 24.0 && fabs(side_y) < 6.0)) return blitz_motion_from(0.0, clamp(1.2 * herr, -settings()->align_turn, settings()->align_turn));   // there: turn square
             double los = atan2(sy, sx), fwd = wrap(los - psi);
             z->mode = 8;
             if (fabs(fwd) > M_PI / 2) return blitz_motion_curve(2.0 * sin(wrap(los - psi - M_PI)) / fmax(r, 14.0), 0.55, p->turn_max, 0);
@@ -433,7 +465,8 @@ static int corner_in_goal(const Field *f, Vec2 p, double psi, double margin) {
 
 // would this command, held until we could stop, put a corner past a mouth line? returns the step (1..6) at which it would, 0 if never
 static int goal_roll(const Field *f, Vec2 p, double a, double v_now, Motion m, double margin) {
-    double v = fabs(m.v) > fabs(v_now) ? m.v : v_now;
+    // momentum counts only when it goes the same way as the command. Taking the faster of the two regardless made the filter alternate every frame (refuse forward, back off, accept forward again ...) and the robot froze
+    double v = v_now * m.v > 0 && fabs(v_now) > fabs(m.v) ? v_now : m.v;
     double horizon = PLAN_CMD_DELAY_S + fabs(v) / 250.0 + 0.05;
     for (int i = 1; i <= 6; i++) {
         double h = horizon / 6.0;
@@ -456,8 +489,10 @@ Motion blitz_goal_guard(const Field *f, Vec2 self, double psi, double v_now, Mot
         Motion slow = {m.v * sc, m.w * sc};
         if (!goal_roll(f, self, psi, fmin(fabs(v_now), fabs(slow.v) + 6.0) * (v_now < 0 ? -1 : 1), slow, 2.0)) return slow;
     }
-    double v = fabs(m.v) > fabs(v_now) ? m.v : v_now;
-    if (hit <= 2) return blitz_motion_from(v > 0 ? -0.35 : 0.35, 0.0);
+    Motion turn_only = {0, m.w};   // turning where we are is often legal and gets us facing the right way
+    if (fabs(m.w) > 0.3 && !goal_roll(f, self, psi, 0.0, turn_only, 0.5)) return turn_only;
+    // back off away from what we ASKED for; judging by the momentum flipped the answer every frame
+    if (hit <= 2) return blitz_motion_from((fabs(m.v) > 0.5 ? m.v : v_now) > 0 ? -0.35 : 0.35, 0.0);
     if (fabs(v_now) > 8.0) return (Motion){0, 0};   // brake first
     // Standing and the wanted command is not allowed: do NOT just stand (it was refused again every frame: lab 2026-12-07 21:22, 24 s). Drive straight, whichever way leads off the nearer goal line.
     double away = self.x < 0.5 * (f->min.x + f->max.x) ? 1.0 : -1.0;
@@ -542,7 +577,7 @@ int blitz_can_take(const Field *f, Vec2 ball, int holding) {
     double end = fmin(ball.x - (f->min.x + f->depth), (f->max.x - f->depth) - ball.x);
     double give = holding ? 2.0 : 0.0;
     if (side < 10.0 - give) return 0;
-    if (end < 13.0 - give && fabs(ball.y - f->mid_y) > 10.0 - give) return 0;
+    if (end < 13.0 - give && fabs(ball.y - f->mid_y) > 10.0 + give) return 0;   // (+ give: with "-" the two swapped every frame for a ball 8-10 cm off the mouth centre)
     return 1;
 }
 

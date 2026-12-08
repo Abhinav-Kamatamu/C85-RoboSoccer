@@ -1,6 +1,7 @@
 #include "soccer.h"
 #include "tpath.h"
 #include "config.h"
+#include "settings.h"
 #include "plantmap.h"
 #include "vec2.h"
 #include "steer.h"
@@ -1321,6 +1322,13 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         w_clean.now = b->have_plan ? b->plan_t : 0.0;
     }
     double now = w->now;
+    if (b->last_step_t <= 0 || now - b->last_step_t > 1.0 || now < b->last_step_t) {   // first frame, or play resumed after a pause / reset
+        b->kick_arm_t = now > 0 ? now : 1e-9;
+        b->charge_t0 = 0;
+        b->recover_until = 0;
+        b->stall_t0 = 0;
+    }
+    b->last_step_t = now;
     swing_update(b, now);
     swing_adapt_update(b, w, now);
     Field f = field_from_world(w);
@@ -1542,8 +1550,14 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
     }
 
     // ---- stall recovery (commanded to move, did not): back off briefly ----
+    // NOT against the opponent: pushing head to head looks like a stall, and backing off gave them the ball (log 20261207_221922: we reversed 36 % of the time spent in clashes)
+    if (settings()->clash && w->opp.valid && dist(self, w->opp.pos) < OPP_CONTACT_CM) {
+        b->recover_until = 0;
+        b->stall_t0 = 0;
+    }
     if (!handled && now < b->recover_until) {
-        motion = (Motion){b->last_motion.v >= 0 ? -25.0 : 25.0, 0};
+        // direction fixed at detection time: taken from the last command, it flipped sign every frame (the "back-off" never backed off)
+        motion = (Motion){b->recover_v, 0};
         info.recovering = 1;
         info.recover_kind = 2;
         b->last_override_t = now;
@@ -1551,15 +1565,22 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
     }
 
     if (!handled) {
+        // stuck = told to drive for most of the window, yet neither moved NOR turned
+        b->stall_frames++;
+        if (fabs(b->last_motion.v) > 10.0) b->stall_driving++;
         if (b->stall_t0 == 0 || now - b->stall_t0 > 1.5) {
             // TODO: remove this when we have a smarter stall handler
             if (b->stall_t0 > 0 && fabs(b->last_motion.v) > 10.0 && dist(self, b->stall_ref) < 2.0
+                && fabs(wrap(psi - b->stall_heading)) < 0.25 && b->stall_driving * 10 >= b->stall_frames * 7
                 && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase != PHASE_TRANSIT)) {
                 b->recover_until = now + 0.7;
+                b->recover_v = b->last_motion.v >= 0 ? -25.0 : 25.0;
                 b->have_plan = 0;
             }
             b->stall_t0 = now;
             b->stall_ref = self;
+            b->stall_heading = psi;
+            b->stall_frames = b->stall_driving = 0;
         }
 
         // ---- plan (with hysteresis; frozen near the ball) ----
@@ -1674,6 +1695,7 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         int guard_owns = 0;
         if (guard_on && !defence_owns) {
             GuardIn gin = {f, now, self, psi, b->last_motion.v, w->ball.valid || confident, ball, w->ball.vel, w->opp.valid, w->opp.pos, w->opp.vel, w->opp.heading};
+            gin.opp_speed = b->opp_speed_fixed ? b->opp_speed : fmax(b->opp_vmax, 1.0);
             Motion gm;
             if (guard_step(&b->guard, &gin, &gm, &info.target)) {
                 motion = gm;
@@ -1684,6 +1706,11 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
             }
         }
         b->guard_active = guard_owns;
+        // ONE decider: with the new defence on and not asking to defend, the old planner's BLOCK role must not park us (it did, for balls near walls: it waited at a blocking spot while guard.c said attack)
+        if (guard_on && !guard_owns && !defence_owns && role == ROLE_BLOCK && settings()->one_defender) {
+            role = ROLE_CONTEST;
+            info.role = role;
+        }
         int blitz_owns = 0;
         if (blitz_mode > 0 && !defence_owns && !guard_owns && confident && (role == ROLE_ATTACK || role == ROLE_CONTEST || role == ROLE_CLEAR || (blitz_mode > 1 && role == ROLE_BLOCK))
             && blitz_can_take(&f, ball, b->blitz_active) && !(b->have_plan && b->plan.kind == PLAN_WALL_TRAP && b->phase == PHASE_STRIKE)) {
@@ -2559,9 +2586,18 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         double reach = OPP_RADIUS_CM + BOT_RADIUS_CM - 4.0;
         double turned = psi + motion.w * 0.3;
         Vec2 next = {self.x + cos(turned) * motion.v * 0.3, self.y + sin(turned) * motion.v * 0.3};
-        if (opp_dist < reach && (dist(next, w->opp.pos) < opp_dist - 0.5 || opp_dist < reach - 6.0)) {
+        // Only hitting their SIDE is penalised. So (ROBO_CLASH>0) act only when we are DRIVING INTO their side: their axis across our path, the ball not between us. Head-on, standing still, or backing: leave it alone.
+        int side_hit_risk = 1;
+        if (settings()->clash) {
+            double rbf = (ball.x - self.x) * cos(psi) + (ball.y - self.y) * sin(psi), rbl = -(ball.x - self.x) * sin(psi) + (ball.y - self.y) * cos(psi);
+            double hl = vec2_len(w->opp.heading);
+            int across = hl > 0.5 && fabs((w->opp.heading.x * cos(psi) + w->opp.heading.y * sin(psi)) / hl) < 0.5;
+            int ball_between = w->ball.valid && rbf > 2.0 && fabs(rbl) < 14.0 && dist(self, ball) < opp_dist - 4.0;
+            side_hit_risk = across && !ball_between && motion.v > 3.0 && dist(next, w->opp.pos) < opp_dist - 0.5;
+        }
+        if (side_hit_risk && opp_dist < reach && (dist(next, w->opp.pos) < opp_dist - 0.5 || opp_dist < reach - 6.0)) {
             double opp_ahead = (w->opp.pos.x - self.x) * w->self.heading.x + (w->opp.pos.y - self.y) * w->self.heading.y;
-            if (opp_dist < reach - 6.0 || motion.v == 0) {
+            if (!settings()->clash && (opp_dist < reach - 6.0 || motion.v == 0)) {   // (the old straight back-off gave them the ball)
                 motion = (Motion){opp_ahead > 0 ? -22.0 : 22.0, 0};
             } else {   // slide round them instead of bouncing straight off
                 double radial = atan2(self.y - w->opp.pos.y, self.x - w->opp.pos.x), travel = psi + (motion.v < 0 ? M_PI : 0.0);
@@ -2614,6 +2650,34 @@ void brain_step(Brain *b, const World *w_in, Motion *out, BrainDbg *dbg) {
         }
     }
 
+    // ======== KICKOFF CHARGE: replaces whatever was decided above (only the never-inside-a-goal rule still applies) ========
+    {
+        const double mid_x = 0.5 * (f.min.x + f.max.x);
+        double their_x = f.own_at_low_x ? f.max.x : f.min.x, toward = their_x > mid_x ? 1.0 : -1.0;
+        // KICKOFF: play just started with the ball on the centre spot and us away from it: drive straight at it at full power until contact
+        if (settings()->kickoff && b->kick_arm_t > 0) {
+            if (now - b->kick_arm_t > 0.6) b->kick_arm_t = 0;
+            else if (w->ball.valid && dist(ball, (Vec2){mid_x, f.mid_y}) < 25.0 && dist(self, ball) > 40.0) {
+                b->charge_t0 = now;
+                b->charge_ball = ball;
+                b->kick_arm_t = 0;
+            }
+        }
+        if (b->charge_t0 > 0 && (now - b->charge_t0 > 2.5 || dist(ball, b->charge_ball) > 6.0 || dist(self, ball) < 24.0
+                                 || (w->opp.valid && dist(self, w->opp.pos) < OPP_CONTACT_CM)))
+            b->charge_t0 = 0;
+
+        if (b->charge_t0 > 0) {
+            Vec2 target = {ball.x - toward * 4.0, ball.y};
+            double e = wrap(atan2(target.y - self.y, target.x - self.x) - psi);
+            if (fabs(e) > 1.4) motion = blitz_motion_from(0.35, e > 0 ? 0.65 : -0.65);
+            else motion = blitz_motion_from(1.0, clamp(settings()->kick_gain * e, -0.4, 0.4));   // point at it and go: faster wheel at full
+            motion = blitz_goal_guard(&f, self, psi, b->last_motion.v, motion);
+            info.recover_kind = 4;
+            info.target = target;
+        }
+    }
+
     b->last_motion = motion;
     b->cw_i = (b->cw_i + 1) % HIT_HIST;
     b->cw_t[b->cw_i] = now;
@@ -2661,14 +2725,14 @@ void brain_describe(const BrainDbg *d, char *buf, int n) {
     static const char *ball_names[] = {"VISIBLE", "FREE(lost)", "UNDER_US", "OPP_HAS"};
     static const char *approach_names[] = {"-", "MPC", "VECTOR_FIELD", "CURVE", "WAYPOINTS", "TIME_PATH"};
     static const char *fallback_names[] = {"GOTO", "PUSH", "BACK"};
-    static const char *recover_names[] = {"-", "OUT_OF_AREA", "STALL_BACKOFF", "SELF_LOST"};
+    static const char *recover_names[] = {"-", "OUT_OF_AREA", "STALL_BACKOFF", "SELF_LOST", "KICKOFF_CHARGE"};
     static const char *swing_names[] = {"-", "KICK", "PAUSE", "RETURN"};
 
     const char *role = (int)d->role >= 0 && (int)d->role < 5 ? role_names[(int)d->role] : "?";
     const char *phase = (int)d->phase >= 0 && (int)d->phase < 4 ? phase_names[(int)d->phase] : "?";
     const char *plan = (int)d->plan_kind >= 0 && (int)d->plan_kind < 6 ? plan_names[(int)d->plan_kind] : "?";
     const char *ball = (int)d->ball_state >= 0 && (int)d->ball_state < 4 ? ball_names[(int)d->ball_state] : "?";
-    const char *recover = d->recover_kind >= 0 && d->recover_kind < 4 ? recover_names[d->recover_kind] : "?";
+    const char *recover = d->recover_kind >= 0 && d->recover_kind < 5 ? recover_names[d->recover_kind] : "?";
     const char *swing = d->swing_stage >= 0 && d->swing_stage < 4 ? swing_names[d->swing_stage] : "?";
 
     char role_detail[96];

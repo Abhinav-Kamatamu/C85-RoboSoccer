@@ -1,3 +1,4 @@
+#include "settings.h"
 #include "drive.h"
 #include "plantmap.h"
 #include "../roboAI.h"
@@ -445,15 +446,26 @@ void drive_set(Motion m, int use_regulated) {
     // a plant that has very little of it.
     mixer_priority_clip(&pl, &pr, MAX_POWER);
 
+    // TURNING ON THE SPOT BY REGULATED SPEED (ROBO_SPIN_REG=1, off by default): the brick holds each wheel's speed from its own encoder, so a turn happens at the rate asked for. With plain power a small
+    // turn often barely moved (Dec 7 logs: 0.3-0.8 rad/s where 1-2 were expected). Dec 4 calibration runs, same call: speed 15-25 turned at 2.2-3.4 rad/s, power 15-25 at 0.1-0.9.
+    if (!use_regulated && settings()->spin_reg && fabs((pl + pr) / 2.0) < SPIN_TRANSLATE_MAX_POWER && fabs(m.w) > 0.15) {
+        double speed = clampd(fabs(m.w) / settings()->spin_reg_gain, 6.0, 35.0) * (m.w > 0 ? 1.0 : -1.0);
+        pl = speed;
+        pr = -speed;
+        use_regulated = 1;
+    }
+
     // Dedupe (don't call if values are similar to last time), but re-send
     // the identical command every RESEND_S anyway. A dropped/failed
     // BT write would otherwise never be retried, since the dedupe thinks
     // the bot already has it.
     static double last_send_t = -1;
     double now_t = maintenant(); // Delete, we have a maintenant call above
-    if (fabs(pl - g_last_l) < 1.0 && fabs(pr - g_last_r) < 1.0 &&
+    static int last_regulated = 0;
+    if (fabs(pl - g_last_l) < 1.0 && fabs(pr - g_last_r) < 1.0 && use_regulated == last_regulated &&
         now_t - last_send_t < RESEND_S)
         return;
+    last_regulated = use_regulated;
     last_send_t = now_t;
 
     g_last_l = pl;

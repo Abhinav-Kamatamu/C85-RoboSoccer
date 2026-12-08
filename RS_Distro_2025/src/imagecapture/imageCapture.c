@@ -2101,7 +2101,8 @@ void kbHandler(unsigned char key, int x, int y)
  }
 
  // Toggle AI processing on/off
- if (key=='t') if (doAI==1) doAI=0; else if (doAI==0) doAI=1;		// Ignores doAI=2 (calibration)
+ // pausing also stops the motors: without that the last command kept running
+ if (key=='t') {if (doAI==1) {doAI=0; drive_raw_stop(1);} else if (doAI==0) doAI=1;}		// Ignores doAI=2 (calibration)
  if (key=='r') {setupAI(AIMode,botCol,&skynet); doAI=0;}		// Resets the state of the AI (may need full reset)
 
  // Controls for recording the corners of the playing field

@@ -47,7 +47,7 @@ typedef struct {
     int gear;
     double aim_y;        // chosen point of the slot
     int round_side;      // side we are carrying the ball round an opponent
-    double stall_t0; Vec2 stall_ref;
+    double stall_t0; Vec2 stall_ref; double stall_psi;
     double release_t;
     int mouth_go;        // lined up square on a ball just in front of their goal
     int wall_busy; double wall_t0, wall_off_until; Vec2 wall_ref;   // wall move watchdog: give up if the ball is not being moved
@@ -87,6 +87,9 @@ Motion blitz_motion_curve(double k, double peak, double turn_max, int forward);
 Motion blitz_goal_guard(const Field *f, Vec2 self, double psi, double v_now, Motion m);
 // Can this controller handle the ball where it is? (not hard against a wall / beside a goal mouth: those stay with the wall routines)
 int blitz_can_take(const Field *f, Vec2 ball, int holding);
+// Pressed in our own half: the heading that sends the ball forward off a side wall, and when to prefer that to dribbling
+double blitz_clear_heading(const BlitzIn *in, Vec2 ball, double toward);
+int blitz_must_clear(const Field *f, const BlitzIn *in, Vec2 ball);
 int blitz_wall_enabled(void);   // env ROBO_BLITZ_WALL=0 leaves wall balls to the older routines
 
 #endif

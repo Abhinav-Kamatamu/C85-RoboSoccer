@@ -80,6 +80,7 @@ static inline double drive_gear(void) {
 #define BALL_RADIUS_CM            3.5
 #define BANK_MIN_DIST_CM          60.0   // no wall-bounce shot when the ball is closer than this to their goal
 #define OPP_RADIUS_CM             15.0
+#define OPP_CONTACT_CM            36.0   // their jersey this close to our axle: the two robots are touching or about to
 #define PLAN_STANDOFF_CM          40.0   // ball centre -> strike pose distance (robot axle behind the ball)
 #define PLAN_STANDOFF_MIN_CM      24.0   // must exceed BALL_R+BOT_R+3 so the strike pose lies outside the ball obstacle
 #define PLAN_V_NOM_CMPS           38.0   // nominal drive speed for time estimates (calibration: ident run A)
@@ -194,7 +195,7 @@ static inline double drive_gear(void) {
 #define CTRL_K_HEAD 2.2    // rad/s of turn rate per rad of heading error
 #endif
 #ifndef CTRL_W_MAX
-#define CTRL_W_MAX 2.5
+#define CTRL_W_MAX 4.0   // was 2.5 (about a third of what the wheels can do): align faster
 #endif
 #ifndef CTRL_W_FLOOR
 #define CTRL_W_FLOOR 0.9    // smallest turn rate we command while turning (drive layer floors tiny commands to MIN_MOVE_POWER anyway)
@@ -261,7 +262,7 @@ static inline double drive_gear(void) {
 #define CTRL_GUARD                0      // new defence (guard.c). env ROBO_GUARD=1 together with ROBO_DEFENCE=0
 #define CTRL_GOALGUARD            1      // brake before any corner crosses a goal mouth line (defence; blitz always does). env ROBO_GOALGUARD=0
 #define BRAKE_DECEL_CMPS2         220.0  // how hard the robot can slow (assumed until measured on the new gearing)
-#define GUARD_CARE_CM             55.0   // ball this close to our goal and we are on the wrong side: go goal-side before touching it. env GUARD_CARE_CM (0 = off)
+// GUARD_CARE_CM now lives in settings.h (default 22 cm)
 #define CTRL_PREDICT              1      // steer from the pose predicted one command-delay ahead (soccer.c); env ROBO_PREDICT=0/1 overrides
 
 // ---- receding-horizon approach controller (mpc.c): env ROBO_MPC=0/1 overrides CTRL_MPC ----

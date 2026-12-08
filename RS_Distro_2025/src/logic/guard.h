@@ -34,6 +34,8 @@ typedef struct {
     Vec2 opp_ref;          // where the opponent was when it last moved
     double opp_ref_t, opp_seen_t;
     double opp_still_s;    // how long they have been parked (s)
+    int engaged; double flip_t;   // debounce of defend / do not defend
+    double gear_t;         // last forward <-> reverse change
     int care;              // own-goal care rule in charge (with hysteresis)
     double care_since, care_off_until; Vec2 care_ball;
 } Guard;
@@ -44,6 +46,7 @@ typedef struct {
     Vec2 self; double psi; double v;
     int ball_valid; Vec2 ball; Vec2 ball_vel;
     int opp_valid; Vec2 opp; Vec2 opp_vel; Vec2 opp_heading;
+    double opp_speed;      // their top speed as the brain currently estimates it (cm/s)
 } GuardIn;
 
 void guard_init(Guard *g);
