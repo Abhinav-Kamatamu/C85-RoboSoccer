@@ -20,7 +20,7 @@ static inline int ball_blob_plausible(double size, int w, int h, double px_per_c
     if (w < 1 || h < 1 || px_per_cm <= 0) return 0;
 
     double expected_area = M_PI * ball_r_cm * ball_r_cm * px_per_cm * px_per_cm;
-    if (size < 0.25 * expected_area || size > 2.2 * expected_area) return 0;   // fragment / merged blob
+    if (size < 0.25 * expected_area || size > 3.2 * expected_area) return 0;   // fragment / merged blob
 
     double aspect_ratio = (double)w / (double)h;
     if (aspect_ratio < 0.55 || aspect_ratio > 1.8) return 0;                   // elongated: not a ball

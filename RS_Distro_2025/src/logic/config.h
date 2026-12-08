@@ -41,7 +41,7 @@ static inline double drive_gear(void) {
 
 // ---- perception ----
 #define BOT_MIN_BLOB_SIZE_PX      2000
-#define BOT_MIN_BLOB_V            0.45   // mean brightness a jersey blob must have (real jerseys 0.62-0.76; our own dark body parts read 0.22-0.26)
+#define BOT_MIN_BLOB_V            0.32   // mean brightness a jersey blob must have (real jerseys 0.62-0.76; our own dark body parts read 0.22-0.26)
 #define MAX_PLAUSIBLE_SPEED_CMPS  150.0
 #define LOST_FRAMES               18     // consecutive missed frames before self counts as lost
 #define HEADING_SIGN_TRUST_CMPS   10.0
@@ -139,7 +139,41 @@ static inline double drive_gear(void) {
 #define WALL_TRAP_EW_CORNER_FRAC  0.1
 #define WALL_TRAP_EW_GOAL_FRAC    0.3
 #define WALL_TRAP_CORNER_PAD_CM   1.2
-#define WALL_TRAP_DRIVE_MAX_S     2.0
+#define WALL_TRAP_DRIVE_MAX_S     3.0
+#define WALL_TRAP_CURVE           1
+#define WALL_TRAP_COMMIT_RAD      0.6
+#define WALL_TRAP_COMMIT_LAT_CM   8.0
+#define WALL_TRAP_SCOOP_V_CMPS    40.0
+#define WALL_TRAP_SCOOP_MIN_RUN_CM 8.0
+#define WALL_TRAP_SCOOP_ENTRY_RAD 1.3
+#define WALL_TRAP_SCOOP_CATCH_CM  12.0
+#define WALL_TRAP_SCOOP_MARGIN_CM 18.0
+#define WALL_TRAP_SCOOP_LEAD_CM   16.0
+#define WALL_TRAP_CARRY_START_CM  3.0
+#define WALL_TRAP_CARRY_R_CM      18.0
+#define WALL_TRAP_CARRY_AIM_CM    20.0
+#define WALL_TRAP_KICK_MIN_COS    0.3
+#define WALL_TRAP_CORNER_TURN_CM  12.0
+#define WALL_TRAP_ARC_V_CMPS      25.0
+#define WALL_TRAP_BACK_V_CMPS     35.0
+#define WALL_TRAP_BACK_MAX_CM     10.0
+#define WALL_TRAP_BACK_MAX_S      0.4
+#define WALL_TRAP_FIX_STALL_S     0.4
+#define WALL_TRAP_TRIES           4
+#define WALL_TRAP_CORNER_TRIES    2
+#define WALL_TRAP_RETRY_RESET_CM  10.0
+#define WALL_TRAP_LEASH_CM        40.0
+#define WALL_TRAP_SHIELD_CM       60.0
+#define WALL_TRAP_POKE_S          0.8
+#define WALL_TRAP_CARRY_FWD_CM    8.0
+#define WALL_TRAP_CARRY_LAT_CM    4.0
+#define WALL_TRAP_CARRY_GRACE_S   0.5
+#define WALL_TRAP_CARRY_AWAY_CM   6.0
+#define WALL_TRAP_CARRY_LOST_S    0.25
+#define WALL_TRAP_CARRY_BLIND_S   0.6
+#define WALL_TRAP_CARRY_NOPROG_S  0.6
+#define WALL_TRAP_CARRY_DONE_CM   9.0
+#define WALL_TRAP_SELF_LOST_HOLD_S 1.5
 
 // ---- roles / zones / lost ball (PLACEHOLDERS: roll friction + wall bounce come from ident run D) ----
 #define ZONE_S4_MAX               0.12   // normalised distance of the ball from our goal (0 = our end wall, 1 = their end wall)

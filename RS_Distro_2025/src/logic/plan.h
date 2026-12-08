@@ -18,6 +18,8 @@
 
 typedef enum { PLAN_NONE = 0, PLAN_DIRECT, PLAN_BANK, PLAN_REVERSE_DIRECT, PLAN_WALL_PUSH, PLAN_WALL_TRAP } PlanKind;   // WALL_PUSH: ball hugging a wall, free it along the wall
 
+typedef enum { TRAP_NS = 0, TRAP_EW, TRAP_SCOOP, TRAP_CORNER } TrapKind;
+
 typedef struct { Vec2 c; double r; } PlanCircle;
 
 typedef struct {
@@ -41,6 +43,7 @@ typedef struct {
     Vec2 carry_dir;                // unstick scoop: after contact steer along this (away from the wall, toward the goal side) while the ball rides in the funnel; (0,0) = none
     int trap_corner;
     int trap_nudge;
+    TrapKind trap_kind;
     int unstick; double v_strike;  // unstick strike (ball pinned against a wall): slow glancing push that bounces the ball off the wall; v_strike = its speed (0 = normal strike speed)
     Vec2 wp[PLAN_MAX_WP]; int nwp; // path from self (excluded) to strike_pos (included)
     Vec2 aim_point;                // mouth-line point the ball is aimed at (before reflection for banks: the REAL target)
