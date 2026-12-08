@@ -218,18 +218,17 @@ struct blob *id_coloured_blob2(struct RoboAI *ai, struct blob *blobs, int col)
  extern double Mhues[4];
  double Mh[4];
  double mx0, my0, mx1, my1, mx2, my2;
- FILE *f = NULL;
- (void)f;
+ FILE *f;
  for (i = 0; i < 4; i++)
   Mh[i] = Mhues[i];
  if (Mh[0] != -1)
  {
-  mx0 = cos(Mh[0]);
-  my0 = sin(Mh[0]);
-  mx1 = cos(Mh[1]);
-  my1 = sin(Mh[1]);
-  mx2 = cos(Mh[2]);
-  my2 = sin(Mh[2]);
+   mx0=cos(Mh[0]);
+   my0=sin(Mh[0]);
+   mx1=cos(Mh[1]);
+   my1=sin(Mh[1]);
+   mx2=cos(Mh[2]);
+   my2=sin(Mh[2]);
  }
 
  if (Mh[0]==-1)
@@ -263,15 +262,16 @@ struct blob *id_coloured_blob2(struct RoboAI *ai, struct blob *blobs, int col)
  // If the dot product is 1 the colours are identical (their vectors perfectly aligned), 
  // from there, the dot product decreases as the colour vectors start to point in different
  // directions. Two colours that are opposite will result in a dot product of -1.
-
+ 
   // size is compared to the biggest blob of the same colour
-  p = blobs;
-  while (p != NULL)
-  {
+ p=blobs;
+ while (p!=NULL)
+ { 
    double dpp = cos(p->H) * vr_x + sin(p->H) * vr_y;
    if (dpp > mincos && p->size > maxsize) maxsize = p->size;
-   p = p->next;
-  }
+  p=p->next;
+ }
+
  p=blobs;
  fnd=NULL;
  while (p!=NULL)
@@ -295,7 +295,7 @@ struct blob *id_coloured_blob2(struct RoboAI *ai, struct blob *blobs, int col)
   grayness=0;
   if (fabs(p->R-p->G)/p->R<maxgray&&fabs(p->R-p->G)/p->G<maxgray&&fabs(p->R-p->B)/p->R<maxgray&&fabs(p->R-p->B)/p->B<maxgray&&\
       fabs(p->G-p->B)/p->G<maxgray&&fabs(p->G-p->B)/p->B<maxgray) grayness=1;
-
+  
   // skip blobs that are the wrong size for a ball or too dim for a jersey
   int plausible = 1;
   if (col == 2)
@@ -453,7 +453,7 @@ void track_agents(struct RoboAI *ai, struct blob *blobs)
   }
   ai->st.self->mx=ai->st.smx;
   ai->st.self->my=ai->st.smy;
-  ai->st.old_scx = p->cx;
+  ai->st.old_scx=p->cx; 
   ai->st.old_scy=p->cy;
   ai->st.self->idtype=1;
   have_baseline = 1;
@@ -537,8 +537,8 @@ void id_bot(struct RoboAI *ai, struct blob *blobs)
 
  // motor calls go through the drive thread so the socket is not shared
  drive_raw_turn(30, 30); // Start forward motion to establish heading
-                         // Will move for a few frames.
-
+                                                // Will move for a few frames.
+  
  if (ai->st.selfID==1&&ai->st.self!=NULL)
   fprintf(stderr,"Successfully identified self blob at (%f,%f)\n",ai->st.self->cx,ai->st.self->cy);
  if (ai->st.oppID==1&&ai->st.opp!=NULL)
@@ -605,38 +605,38 @@ int setupAI(int mode, int own_col, struct RoboAI *ai)
 	}
 
         drive_raw_stop(0);   // Stop bot,
-        ai->runAI = AI_main; // and initialize all remaining AI data
-        ai->calibrate = AI_calibrate;
-        ai->st.ball = NULL;
-        ai->st.self = NULL;
-        ai->st.opp = NULL;
-        ai->st.side = 0;
-        ai->st.botCol = own_col;
-        ai->st.old_bcx = 0;
-        ai->st.old_bcy = 0;
-        ai->st.old_scx = 0;
-        ai->st.old_scy = 0;
-        ai->st.old_ocx = 0;
-        ai->st.old_ocy = 0;
-        ai->st.bvx = 0;
-        ai->st.bvy = 0;
-        ai->st.svx = 0;
-        ai->st.svy = 0;
-        ai->st.ovx = 0;
-        ai->st.ovy = 0;
-        ai->st.sdx = 0;
-        ai->st.sdy = 0;
-        ai->st.odx = 0;
-        ai->st.ody = 0;
-        ai->st.bdx = 0;
-        ai->st.bdy = 0;
-        ai->st.selfID = 0;
-        ai->st.oppID = 0;
-        ai->st.ballID = 0;
-        ai->DPhead = NULL;
-        fprintf(stderr, "Initialized!\n");
+ ai->runAI = AI_main;		// and initialize all remaining AI data
+ ai->calibrate = AI_calibrate;
+ ai->st.ball=NULL;
+ ai->st.self=NULL;
+ ai->st.opp=NULL;
+ ai->st.side=0;
+ ai->st.botCol=own_col;
+ ai->st.old_bcx=0;
+ ai->st.old_bcy=0;
+ ai->st.old_scx=0;
+ ai->st.old_scy=0;
+ ai->st.old_ocx=0;
+ ai->st.old_ocy=0;
+ ai->st.bvx=0;
+ ai->st.bvy=0;
+ ai->st.svx=0;
+ ai->st.svy=0;
+ ai->st.ovx=0;
+ ai->st.ovy=0;
+ ai->st.sdx=0;
+ ai->st.sdy=0;
+ ai->st.odx=0;
+ ai->st.ody=0;
+ ai->st.bdx=0;
+ ai->st.bdy=0;
+ ai->st.selfID=0;
+ ai->st.oppID=0;
+ ai->st.ballID=0;
+ ai->DPhead=NULL;
+ fprintf(stderr,"Initialized!\n");
 
-        return (1);
+ return(1);
 }
 
 void AI_calibrate(struct RoboAI *ai, struct blob *blobs)
@@ -744,34 +744,29 @@ void AI_main(struct RoboAI *ai, struct blob *blobs, void *state)
  {
   // Carry out self id process.
   fprintf(stderr,"Initial state, self-id in progress...\n");
-
+  
   id_bot(ai,blobs);
 
   // log self identification too so a failed one leaves something to look at
-  {
-   World self_id_world;
-   double now = maintenant();
-   world_from_ai(ai, sx, sy, now, &self_id_world);
-   Motion no_motion = {0, 0};
-   Vec2 zero = {0, 0};
-   WORLD_LOG_FRAME(ai, botCol, AIMode, ai->st.state, &self_id_world, no_motion, zero, zero);
-  }
+  World self_id_world;
+  world_from_ai(ai, sx, sy, maintenant(), &self_id_world);
+  Motion no_motion = {0, 0};
+  Vec2 no_target = {0, 0};
+  WORLD_LOG_FRAME(ai, botCol, AIMode, ai->st.state, &self_id_world, no_motion, no_target, no_target);
 
   if ((ai->st.state%100)!=0)	  // The id_bot() routine will change the AI state to initial state + 1
   {				                 // if robot identification is successful.
-
+      
    // split on the real image width
    if (ai->st.self->cx >= sx / 2.0)
     ai->st.side = 1;
    else
     ai->st.side = 0; // This sets the side the bot thinks as its own side 0->left, 1->right
    // an env var can force which side is ours
-   {
-    const char *side_env = getenv("ROBOSOCCER_SIDE");
-    if (side_env && (side_env[0] == '0' || side_env[0] == '1')) ai->st.side = side_env[0] - '0';
-   }
+   const char *side_env = getenv("ROBOSOCCER_SIDE");
+   if (side_env && (side_env[0] == '0' || side_env[0] == '1')) ai->st.side = side_env[0] - '0';
    drive_raw_stop(0);
-
+   
    fprintf(stderr,"Self-ID complete. Current position: (%f,%f), current heading: [%f, %f], blob direction=[%f, %f], AI state=%d\n",ai->st.self->cx,ai->st.self->cy,ai->st.smx,ai->st.smy,ai->st.sdx,ai->st.sdy,ai->st.state);
    
    if (ai->st.self!=NULL)
@@ -837,8 +832,8 @@ void AI_main(struct RoboAI *ai, struct blob *blobs, void *state)
    mode_chase_step(ai, blobs);
   else if (ai->st.state >= 1 && ai->st.state < 100)
    mode_soccer_step(ai, blobs);
-  //  fprintf(stderr,"Just trackin'!\n");	// bot, opponent, and ball.
-  //  track_agents(ai,blobs);		// Currently, does nothing but endlessly track
+//  fprintf(stderr,"Just trackin'!\n");	// bot, opponent, and ball.
+//  track_agents(ai,blobs);		// Currently, does nothing but endlessly track
  }
 
 }

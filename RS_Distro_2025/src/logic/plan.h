@@ -23,22 +23,22 @@ typedef struct {
 
 typedef struct {
     Field field;
-    Vec2 self_pos, self_heading;
+    Vec2 self_pos, self_heading; // unit vector pointing out of our nose
     Vec2 ball_pos;
     int opp_valid;
     Vec2 opp_pos, opp_vel;
-    double opp_speed;
+    double opp_speed; // how fast we assume they are
     double v_nom, w_nom, ball_launch;
 } PlanIn;
 
 #define PLAN_MAX_WP 10
 typedef struct {
     PlanKind kind;
-    Vec2 strike_pos;
-    Vec2 push_dir;
-    double approach_heading;
+    Vec2 strike_pos;         // where the final push starts
+    Vec2 push_dir;           // way the ball should leave
+    double approach_heading; // heading we want there
     int reverse;
-    Vec2 line_off;
+    Vec2 line_off; // offset of our centre line from the ball for wall traps
     Vec2 carry_dir;
     int trap_corner;
     int trap_nudge;
@@ -46,16 +46,16 @@ typedef struct {
     int unstick;
     double v_strike;
     Vec2 wp[PLAN_MAX_WP];
-    int nwp;
-    Vec2 aim_point;
-    Vec2 bounce_point;
-    double t_us;
-    double p_intercept;
+    int nwp;            // waypoints ending at the strike spot
+    Vec2 aim_point;     // where on their end we aim
+    Vec2 bounce_point;  // wall point for bank shots
+    double t_us;        // time for us to get there
+    double p_intercept; // chance they block it
     double opp_early_s;
-    double p_lose_ball;
-    double min_opp_clear;
+    double p_lose_ball;   // chance they reach the ball first
+    double min_opp_clear; // closest we pass them
     double cost;
-    double launch_v;
+    double launch_v; // ball speed we assumed
     int n_cand, n_feasible;
 } Plan;
 

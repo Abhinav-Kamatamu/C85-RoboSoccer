@@ -56,19 +56,19 @@ static int next_done(World *world, SkillStatus status, double t) {
 }
 
 static const StateDef g_penalty_states[] = {
-    {P_READY, "P_READY", run_ready, next_ready, 0},
-    {P_ATTACK_STAGE, "P_ATTACK_STAGE", run_shot, next_shot, 0},
-    {P_ATTACK_RUN, "P_ATTACK_RUN", run_shot, next_shot, 0},
-    {P_ATTACK_ALIGN, "P_ATTACK_ALIGN", run_shot, next_shot, 0},
-    {P_ATTACK_STRIKE, "P_ATTACK_STRIKE", run_shot, next_shot, 0},
-    {P_FOLLOW_THROUGH, "P_FOLLOW_THROUGH", run_shot, next_shot, 0},
-    {P_RECOVER, "P_RECOVER", run_shot, next_shot, 0},
-    {P_LEAVE_GOAL, "P_LEAVE_GOAL", run_shot, next_shot, 0},
-    {P_UNSTICK, "P_UNSTICK", run_shot, next_shot, 0},
-    {P_HOLD_BLOCK, "P_HOLD_BLOCK", run_shot, next_shot, 0},
-    {P_SEARCH, "P_SEARCH", run_shot, next_shot, 0},
-    {P_LOST, "P_LOST", run_shot, next_shot, 0},
-    {P_SHOT_DONE, "P_SHOT_DONE", run_done, next_done, 0},
+    {P_READY, "P_READY", run_ready, next_ready},
+    {P_ATTACK_STAGE, "P_ATTACK_STAGE", run_shot, next_shot},
+    {P_ATTACK_RUN, "P_ATTACK_RUN", run_shot, next_shot},
+    {P_ATTACK_ALIGN, "P_ATTACK_ALIGN", run_shot, next_shot},
+    {P_ATTACK_STRIKE, "P_ATTACK_STRIKE", run_shot, next_shot},
+    {P_FOLLOW_THROUGH, "P_FOLLOW_THROUGH", run_shot, next_shot},
+    {P_RECOVER, "P_RECOVER", run_shot, next_shot},
+    {P_LEAVE_GOAL, "P_LEAVE_GOAL", run_shot, next_shot},
+    {P_UNSTICK, "P_UNSTICK", run_shot, next_shot},
+    {P_HOLD_BLOCK, "P_HOLD_BLOCK", run_shot, next_shot},
+    {P_SEARCH, "P_SEARCH", run_shot, next_shot},
+    {P_LOST, "P_LOST", run_shot, next_shot},
+    {P_SHOT_DONE, "P_SHOT_DONE", run_done, next_done},
 };
 #define N_PENALTY_STATES (int)(sizeof(g_penalty_states) / sizeof(g_penalty_states[0]))
 

@@ -30,7 +30,7 @@ void mode_adapter_init_battery(void) {
 }
 
 // told to move but not budging, so push harder for a moment
-static void boost_if_not_moving(const World *world, Motion motion) {
+void mode_adapter_boost_if_stuck(const World *world, Motion motion) {
     static Vec2 ref;
     static double ref_heading, ref_t, boost_until;
     double heading = atan2(world->self.heading.y, world->self.heading.x);
@@ -74,7 +74,7 @@ void mode_soccer_step(struct RoboAI *ai, struct blob *blobs) {
     Vec2 zero = {0, 0};
     WORLD_LOG_FRAME(ai, botCol, AIMode, ai->st.state, &world, motion, info.target, zero);
     perception_set_last_cmd_v(motion.v);
-    boost_if_not_moving(&world, motion);
+    mode_adapter_boost_if_stuck(&world, motion);
     drive_set(motion);
     // keep the state number in the log, it stays inside the soccer range
     if (info.state > S_IDENTIFY)

@@ -15,18 +15,18 @@ static SkillStatus run_chase(World *world, Motion *out) {
 static int next_chase(World *world, SkillStatus status, double t);
 
 static const StateDef g_chase_states[] = {
-    {C_READY, "C_READY", run_chase, next_chase, 0},
-    {C_ATTACK_STAGE, "C_ATTACK_STAGE", run_chase, next_chase, 0},
-    {C_ATTACK_RUN, "C_ATTACK_RUN", run_chase, next_chase, 0},
-    {C_ATTACK_ALIGN, "C_ATTACK_ALIGN", run_chase, next_chase, 0},
-    {C_ATTACK_STRIKE, "C_ATTACK_STRIKE", run_chase, next_chase, 0},
-    {C_FOLLOW_THROUGH, "C_FOLLOW_THROUGH", run_chase, next_chase, 0},
-    {C_RECOVER, "C_RECOVER", run_chase, next_chase, 0},
-    {C_LEAVE_GOAL, "C_LEAVE_GOAL", run_chase, next_chase, 0},
-    {C_UNSTICK, "C_UNSTICK", run_chase, next_chase, 0},
-    {C_HOLD_BLOCK, "C_HOLD_BLOCK", run_chase, next_chase, 0},
-    {C_SEARCH, "C_SEARCH", run_chase, next_chase, 0},
-    {C_LOST, "C_LOST", run_chase, next_chase, 0},
+    {C_READY, "C_READY", run_chase, next_chase},
+    {C_ATTACK_STAGE, "C_ATTACK_STAGE", run_chase, next_chase},
+    {C_ATTACK_RUN, "C_ATTACK_RUN", run_chase, next_chase},
+    {C_ATTACK_ALIGN, "C_ATTACK_ALIGN", run_chase, next_chase},
+    {C_ATTACK_STRIKE, "C_ATTACK_STRIKE", run_chase, next_chase},
+    {C_FOLLOW_THROUGH, "C_FOLLOW_THROUGH", run_chase, next_chase},
+    {C_RECOVER, "C_RECOVER", run_chase, next_chase},
+    {C_LEAVE_GOAL, "C_LEAVE_GOAL", run_chase, next_chase},
+    {C_UNSTICK, "C_UNSTICK", run_chase, next_chase},
+    {C_HOLD_BLOCK, "C_HOLD_BLOCK", run_chase, next_chase},
+    {C_SEARCH, "C_SEARCH", run_chase, next_chase},
+    {C_LOST, "C_LOST", run_chase, next_chase},
 };
 #define N_CHASE_STATES (int)(sizeof(g_chase_states) / sizeof(g_chase_states[0]))
 

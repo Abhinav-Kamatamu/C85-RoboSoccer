@@ -87,6 +87,7 @@ struct displayList{
         struct displayList *next;
 };
 
+// Startup
 int imageCaptureStartup(char *devName, int rx, int ry, int own_col, int ai_mode, const char *coloursCalFile, int logItems);
 const char *log_dir_get(void); // folder for this run
 

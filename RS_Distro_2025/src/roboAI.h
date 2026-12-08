@@ -26,7 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-// A is the left wheel and D the right one on our robot
+// Change this to match the ports your bots motors are connected to
 #define LEFT_MOTOR MOTOR_A
 #define RIGHT_MOTOR MOTOR_D
 

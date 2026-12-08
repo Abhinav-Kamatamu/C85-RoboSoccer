@@ -35,7 +35,7 @@ typedef struct {
 typedef struct {
     Field field;
     double now;
-    Vec2 self;
+    Vec2 self; // predicted axle position
     double heading;
     double v;
     int ball_valid;
@@ -45,7 +45,7 @@ typedef struct {
     Vec2 opp;
     Vec2 opp_vel;
     Vec2 opp_heading;
-    double opp_speed;
+    double opp_speed; // their top speed so far
 } DefendIn;
 
 void defend_init(Defend *defend);

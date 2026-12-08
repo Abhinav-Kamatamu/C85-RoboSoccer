@@ -12,8 +12,6 @@ typedef struct StateDef {
     SkillStatus (*run)(World *w, Motion *out);
     // picks the next state from the status and the time spent here
     int (*next)(World *w, SkillStatus s, double t_in_state);
-    // longest we expect to stay, 0 for no limit
-    double timeout_s;
 } StateDef;
 
 const StateDef *fsm_find(const StateDef *table, int count, int id);

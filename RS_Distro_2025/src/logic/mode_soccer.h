@@ -42,16 +42,16 @@ typedef struct {
     // current shot plan
     Plan plan;
     int have_plan;
-    Vec2 plan_ball;
+    Vec2 plan_ball; // ball position the plan was made for
     double plan_cost, plan_t;
 
     // where we are in carrying it out
     Phase phase;
-    double phase_t;
-    int wp_index;
-    int gear;
-    int align_ok;
-    Vec2 strike_ball_start;
+    double phase_t;         // when this phase started
+    int wp_index;           // waypoint we are driving to
+    int gear;               // which way we are driving
+    int align_ok;           // frames in a row we have been aimed
+    Vec2 strike_ball_start; // ball position when the strike began
     int in_contact;
     double contact_t;
 
@@ -65,7 +65,7 @@ typedef struct {
     int n_path, path_seg, curve_ok;
     double path_ext;
     double path_rem;
-    int reverse_in;
+    int reverse_in; // last leg is driven backwards
     int reverse_in_from;
 
     // stall detection
@@ -96,8 +96,8 @@ typedef struct {
     double fallback_hold_t0, fallback_force_until;
 
     // swinger
-    int swing_stage;
-    int swing_out;
+    int swing_stage; // 0 idle, 1 kicking, 2 pause, 3 returning
+    int swing_out;   // power to send to the swinger
     int swing_new;
     double swing_t, swing_carry_until;
 #define HIT_HIST 24
@@ -107,21 +107,21 @@ typedef struct {
     double hit_offset_deg, kick_pred_dir;
     int arc_gear;
     double capture_phase_t;
-    int capture_state;
+    int capture_state; // 0 not in yet, 1 held, 2 backing off
     Attack attack;
     int attack_active;
     Defend defend;
     int defend_active;
-    double recover_v;
+    double recover_v; // back off speed, fixed when the stall is seen
     int stall_frames, stall_driving;
 
-    double last_step_t;
+    double last_step_t; // a gap means play just restarted
     double kick_arm_t, charge_t0;
     Vec2 charge_ball;
-    double filt_heading, filt_var, filt_t;
+    double filt_heading, filt_var, filt_t; // filtered heading, its variance and time
     double arc_gear_t;
 
-    Vec2 plan_opp;
+    Vec2 plan_opp; // opponent position the plan was made for
     Vec2 clear_ref;
 
     Vec2 kick_aim, kick_launch_pos, kick_prev_pos;
@@ -142,8 +142,8 @@ typedef struct {
     int trap_fix, trap_fix_sign, trap_tries;
     double trap_fix_t, trap_fix_prog_t, trap_fix_heading, trap_near_t, trap_away_t;
     Vec2 trap_fix_pos, trap_try_ball;
-    int no_kickoff;
-    int quiet; // penalty and chase print their own state names
+    int no_kickoff; // penalty and chase never charge
+    int quiet;      // penalty and chase print their own state names
     int state;
 } Soccer;
 
@@ -177,6 +177,7 @@ struct blob;
 
 void mode_soccer_step(struct RoboAI *ai, struct blob *blobs);
 void mode_adapter_init_battery(void);
+void mode_adapter_boost_if_stuck(const World *world, Motion motion);
 
 void soccer_init(Soccer *soccer);
 void soccer_step(Soccer *soccer, const World *world, Motion *out, SoccerInfo *info);

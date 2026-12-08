@@ -8,7 +8,7 @@
 typedef enum { ROLE_SEARCH = 0, ROLE_ATTACK, ROLE_CONTEST, ROLE_BLOCK, ROLE_CLEAR } Role;
 
 typedef struct {
-    int zone;
+    int zone; // 0 deep in their half to 4 by our goal
     Role role;
     double role_since, last_attack_t, zone_since;
     int inited;
@@ -23,8 +23,8 @@ typedef struct {
     Vec2 self;
     int opp_valid;
     Vec2 opp;
-    double t_us;
-    double opp_speed;
+    double t_us;      // time for us to reach the ball
+    double opp_speed; // how fast we assume they are
 } RoleIn;
 
 void role_init(RoleState *state);

@@ -181,18 +181,41 @@ Image processing setup and frame processing loop
 int imageCaptureStartup(char *devName, int rx, int ry, int own_col, int AI_mode, const char *coloursCalFile,
                         int logItems)
 {
+ ///////////////////////////////////////////////////////////////////////////////////
+ //
+ // This is the entry point for the image processing code. It is called by 
+ // roboSoccer.c
+ //
+ // Input args:
+ //	- devName: Linux device name for the webcam, usually /dev/video0, or /dev/video1
+ //	- rx, ry: Requested image resolution, typically 720, 1280
+ //	- own_col: Color of the bot controlled by this program (passed on from command line)
+ //	- AI_mode: Penalties, Follow the Ball, or Robo-Soccer (passed on from command line)
+ //	- coloursCalFile: optional colour calibration file to load
+ //	- logItems: what to record while running
+ //
+ // This function performs the following tasks:
+ //  - Initializes the webcam and opens the video input device
+ //  - Sets up and opens an OpenGL window for image display
+ //  - Initializes the AI data structure
+ //  - Calls the image processing main loop
+ //  
+ // Returns:
+ //     - Hopefully it doesn't! (glutMainLoop() exits without returning here)
+ //	    - But, -1 if there is a problem initializing the video capture device
+ //	      or setting up OpenGL
+ //
+ ///////////////////////////////////////////////////////////////////////////////////
  toggleProc=0;
  g_log_items = logItems;
  // one timestamped folder per run
- {
-  time_t t = time(NULL);
-  struct tm tm_now;
-  localtime_r(&t, &tm_now);
-  char stamp[64];
-  strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &tm_now);
-  snprintf(g_log_dir, sizeof(g_log_dir), ".local/logs/%s", stamp);
-  mkdir_p(g_log_dir);
- }
+ time_t t = time(NULL);
+ struct tm tm_now;
+ localtime_r(&t, &tm_now);
+ char stamp[64];
+ strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &tm_now);
+ snprintf(g_log_dir, sizeof(g_log_dir), ".local/logs/%s", stamp);
+ mkdir_p(g_log_dir);
  if (g_log_items & LOGITEMS_CAMERA)
  {
   char camera_dir[300];
@@ -366,14 +389,14 @@ void FrameGrabLoop(void)
     cal_sat[colourIdx] = cs.sat;
     cal_satlo[colourIdx] = cs.sat_lo;
     cal_sd[colourIdx] = cs.hue_sd;
+    
+   // Obtain reference RGB value - a pure colour with the given HUE, S=1, V=1;
+   hsv2rgb(Hu,1.0,1.0,&R,&G,&B);     // Disable to keep original RGB
+   Mrgb[colourIdx][0]=R;
+   Mrgb[colourIdx][1]=G;
+   Mrgb[colourIdx][2]=B;
 
-    // pure colour with this hue
-    hsv2rgb(Hu, 1.0, 1.0, &R, &G, &B); // Disable to keep original RGB
-    Mrgb[colourIdx][0] = R;
-    Mrgb[colourIdx][1] = G;
-    Mrgb[colourIdx][2] = B;
-
-    colourIdx++;
+   colourIdx++;
     fprintf(stderr,
             "Colour %d at (%.0f,%.0f), hue %.0f deg spread %.1f, saturation %.2f weakest %.2f, brightness %.2f, %d of %d pixels\n",
             colourIdx, mcx, mcy, Hu * 180.0 / M_PI, cs.hue_sd * 180.0 / M_PI, cs.sat, cs.sat_lo, cs.val, cs.n_used,
@@ -382,8 +405,8 @@ void FrameGrabLoop(void)
      fprintf(stderr,
              "Weakest pixels %.2f are under the saturation threshold %.2f, it gets lowered when you finish\n",
              cs.sat_lo, colThresh);
-    if (colourIdx == 4)
-    {
+   if (colourIdx==4) 
+   {
      // set the thresholds from what we actually sampled
      double slo = 1.0, wide = 1.0;
      int k;
@@ -426,9 +449,9 @@ void FrameGrabLoop(void)
                k + 1, sep, acos(colAngThresh) * 180.0 / M_PI);
      }
      save_colours();
-     fprintf(stderr, "Saved colour calibration data.\n");
-     toggleProc = 0; // Done!
-     gotCol = 1;
+     fprintf(stderr,"Saved colour calibration data.\n");
+     toggleProc=0;	// Done!
+     gotCol=1;
     }
    }
   }
@@ -837,9 +860,9 @@ void fieldUnwarp2()
      py=py/pw;
      dx=px-(int)px;
      dy=py-(int)py;
-     adj = 0;
+     adj=0;
      double adjx = 0;
-
+   
      // If calibration data exists for bot height, use it to adjust y location for the transformed pixel coordinate
      if (ref_Y[1]>-1e5&&got_Y==3&&gotCol==1&&heightAdj==1)
      {
@@ -873,7 +896,7 @@ void fieldUnwarp2()
        pink=(dmax-dmin)/(ref_Y[1]-ref_Y[0]);
        adj=dmin+((ref_Y[1]-py)*pink);
        adjx = parallax_x_adjust(pink, px);
-      }
+      }      
          
     } // End if (fabs...
      
@@ -1947,7 +1970,7 @@ void kbHandler(unsigned char key, int x, int y)
  mod=0;
  
  // Exit!
- if (key == 'q')
+ if (key=='q') 
  {
   // wait for the stop to be sent before exiting
   drive_raw_stop_sync(0);
@@ -2060,7 +2083,7 @@ void kbHandler(unsigned char key, int x, int y)
    if (doAI==2) doAI=0;
   }
   else fprintf(stderr,"No offset calibration data, please capture robot height offsets (use 'z')\n");
-
+  
   f = fopen(coloursFile, "r");
   if (f!=NULL)
   {
@@ -2076,16 +2099,14 @@ void kbHandler(unsigned char key, int x, int y)
     }
     fread(&colAngThresh,sizeof(double),1,f);
     fread(&colThresh,sizeof(double),1,f);
-    {
-     double marker = 0;
+    double marker = 0;
+    colClassDelta[0] = colClassDelta[1] = colClassDelta[2] = 0;
+    if (fread(&marker, sizeof(double), 1, f) != 1 || (marker != 2.0 && marker != 3.0))
+     fprintf(stderr,
+             "%s is an old calibration file, press c and recalibrate\n",
+             coloursFile);
+    else if (marker == 3.0 && fread(&colClassDelta[0], 3 * sizeof(double), 1, f) != 1)
      colClassDelta[0] = colClassDelta[1] = colClassDelta[2] = 0;
-     if (fread(&marker, sizeof(double), 1, f) != 1 || (marker != 2.0 && marker != 3.0))
-      fprintf(stderr,
-              "%s is an old calibration file, press c and recalibrate\n",
-              coloursFile);
-     else if (marker == 3.0 && fread(&colClassDelta[0], 3 * sizeof(double), 1, f) != 1)
-      colClassDelta[0] = colClassDelta[1] = colClassDelta[2] = 0;
-    }
     fclose(f);
     gotCol=1;
     fprintf(stderr,"Read colour calibration data from file\n");
@@ -2254,13 +2275,8 @@ void kbHandler(unsigned char key, int x, int y)
   doAI = 0;
  } // <-- Important!
 
- if (key == '1')
- {
-  if (heightAdj == 0)
-   heightAdj = 1;
-  else
-   heightAdj = 0;
- }
+ if (key=='1') {if (heightAdj==0) heightAdj=1; else heightAdj=0;}   
+    
 }
 
 void WindowReshape(int w, int h)
@@ -2340,7 +2356,7 @@ void yuyv_to_rgb (struct vdIn *vd, int sx, int sy)
    }   // End for x  
   }  
 }
-
+    
 // camera settings come from camera.conf with built in defaults
 typedef struct
 {
@@ -2568,12 +2584,12 @@ struct vdIn *initCam(const char *videodevice, int width, int height)
 	int hwaccel = 1;
 	const char *mode = NULL;
         int format = V4L2_PIX_FMT_MJPEG;
-        int i;
-        int grabmethod = 1;
+    int i;					
+	int grabmethod = 1;
 	int fps = 30;
 	unsigned char frmrate = 0;
-        char avifilename[1024] = "video.avi";
-        int queryformats = 0;
+    char avifilename[1024]="video.avi";
+	int queryformats = 0;
 	int querycontrols = 0;
 	int readconfigfile = 0;
 	char *separateur;
@@ -2596,7 +2612,7 @@ struct vdIn *initCam(const char *videodevice, int width, int height)
         // lock white balance, exposure and focus so colours stay stable
         camera_apply_settings(videoIn);
 
-        return(videoIn);		// Successfully opened a video device
+	return(videoIn);		// Successfully opened a video device
 }
 
 void getFrame(struct vdIn *videoIn, int sx, int sy)

@@ -8,7 +8,7 @@
 typedef enum { BALL_VISIBLE = 0, BALL_FREE, BALL_UNDER_US, BALL_OPP_HAS } BallState;
 
 typedef struct {
-    int have;
+    int have; // seen at least once
 
     Vec2 last_pos, last_vel;
     double last_t;
@@ -17,11 +17,11 @@ typedef struct {
     int opp_valid_at_loss;
 
     BallState state;
-    Vec2 est;
-    double sigma;
-    double age;
+    Vec2 est;     // best guess of where it is
+    double sigma; // how unsure we are in cm
+    double age;   // seconds since we saw it
 
-    double p_free, p_us, p_opp;
+    double p_free, p_us, p_opp; // chance it is rolling free, under us or with them
 } BallMem;
 
 void ballmem_init(BallMem *mem);

@@ -75,6 +75,7 @@
 #include "roboAI.h"
 #include "API/btcomm.h"
 #include "logic/drive.h"
+#include "logic/ai_config.h"
 
 // Replace your robot's hex identifier here so the code can talk to it.
 #ifndef HEXKEY
@@ -133,9 +134,9 @@ int main(int argc, char **argv)
   BT_all_stop(1);
 
   // home the swinger now while the robot is still
-  BT_motor_port_start((char)0x04, (char)25);
+  BT_motor_port_start((char)SWINGER_PORT, (char)25);
   usleep(900000);
-  BT_motor_port_stop((char)0x04, 1);
+  BT_motor_port_stop((char)SWINGER_PORT, 1);
   usleep(200000);
 
   signal(SIGINT, stop_everything_and_exit);
@@ -147,8 +148,8 @@ int main(int argc, char **argv)
   // Launch imageCapture
   if (imageCaptureStartup(argv[1], 1280, 720, atoi(argv[2]), atoi(argv[3]), coloursCalFile, logItems))
   {
-   fprintf(stderr, "Couldn't start image capture, terminating...\n");
-   exit(0);
+    fprintf(stderr, "Couldn't start image capture, terminating...\n");
+    exit(0);
   }
 
   return 0;

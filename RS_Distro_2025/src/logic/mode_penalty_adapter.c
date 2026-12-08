@@ -38,6 +38,7 @@ void mode_penalty_step(struct RoboAI *ai, struct blob *blobs) {
     Vec2 zero = {0, 0};
     WORLD_LOG_FRAME(ai, botCol, AIMode, ai->st.state, &world, motion, info.target, zero);
     perception_set_last_cmd_v(motion.v);
+    mode_adapter_boost_if_stuck(&world, motion);
     drive_set(motion);
     ai->st.state = next_id;
 }

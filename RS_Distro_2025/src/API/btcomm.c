@@ -17,7 +17,6 @@
  * 
  * ********************************************************************************************************************/
 #include "btcomm.h"
-#include <poll.h>  // BT_read_gyro()'s bounded reply wait
 #include <sys/time.h>
 					     
 //#define __BT_debug			// Uncomment to trigger printing of BT messages for debug purposes
@@ -1355,21 +1354,9 @@ int BT_read_gyro(char sensor_port, int reset, int *angle, int *rate){
 #endif
 
  write(*socket_id,&cmd_string[0],cmdlen);
- // wait for the reply with a limit
- {
-     struct pollfd pfd = { .fd = *socket_id, .events = POLLIN };
-     int pr = poll(&pfd, 1, 300);
-     if (pr <= 0) {
-         fprintf(stderr, "BT_read_gyro_sensor(): no reply within 300ms (gyro not connected?)\n");
-         return(-1);
-     }
- }
- if (read(*socket_id,&reply[0],1023)<=0) {
-     fprintf(stderr, "BT_read_gyro_sensor(): read() failed/closed after poll said ready\n");
-     return(-1);
- }
+ while(read(*socket_id,&reply[0],1023)==0);       // Wait for a reply!
  message_id_counter++;
-
+ 
  if (reply[4]==0x02){
   ang=*((int *)&reply[5]);
   if (reset>0) ref_angle=ang;
