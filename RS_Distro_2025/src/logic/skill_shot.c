@@ -190,26 +190,6 @@ void new_plan(Soccer *soccer, const PlanIn *plan_in, Plan plan, int ok, double n
     }
 }
 
-static void begin_strike(SoccerFrame *frame, int gear) {
-    Soccer *soccer = frame->soccer;
-    soccer->phase = PHASE_STRIKE;
-    soccer->phase_t = frame->now;
-    soccer->strike_ball_start = frame->ball;
-    soccer->in_contact = 0;
-    soccer->gear = gear;
-}
-
-static void begin_align(SoccerFrame *frame) {
-    frame->soccer->phase = PHASE_ALIGN;
-    frame->soccer->phase_t = frame->now;
-    frame->soccer->align_ok = 0;
-}
-
-static void begin_follow(SoccerFrame *frame) {
-    frame->soccer->phase = PHASE_FOLLOW;
-    frame->soccer->phase_t = frame->now;
-}
-
 // the wall ball is already in our funnel, skip the approach
 static int stage_grab_wall_ball(SoccerFrame *frame) {
     Soccer *soccer = frame->soccer;
@@ -227,7 +207,7 @@ static int stage_grab_wall_ball(SoccerFrame *frame) {
 }
 
 // forward shots drive arcs to a point behind the ball so there is no turning on the spot
-static int stage_with_arcs(SoccerFrame *frame) {
+static int stage_with_arcs(SoccerFrame *frame, SkillStatus *status) {
     Soccer *soccer = frame->soccer;
     const World *world = frame->world;
     const Plan *plan = &soccer->plan;
@@ -253,7 +233,7 @@ static int stage_with_arcs(SoccerFrame *frame) {
     int on_line =
         along < -9.0 && along > -gate_cm - 6.0 && lat < TPATH_ENTRY_LAT_CM && head_off < TPATH_ENTRY_HEAD_RAD;
     if (at_ready || on_line) {
-        begin_strike(frame, 1);
+        *status = SKILL_DONE;
         frame->motion = (Motion){TPATH_V_SLOW, clamp(2.2 * wrap(ready_heading - heading), -2.0, 2.0)};
         return 1;
     }
@@ -283,7 +263,7 @@ static int stage_with_arcs(SoccerFrame *frame) {
 }
 
 // follow the smooth path, then strike or line up depending on how we arrived
-static void stage_follow_curve(SoccerFrame *frame) {
+static SkillStatus stage_follow_curve(SoccerFrame *frame) {
     Soccer *soccer = frame->soccer;
     const Plan *plan = &soccer->plan;
     double heading = frame->heading;
@@ -296,7 +276,7 @@ static void stage_follow_curve(SoccerFrame *frame) {
     soccer->path_rem = rem;
     if (!(rem - soccer->path_ext < CTRL_CURVE_ARRIVE_CM)) {
         frame->motion = steer_curve_gear(soccer, self, heading, carrot, CTRL_V_CURVE, CTRL_CURVE_PIVOT_RAD);
-        return;
+        return SKILL_RUNNING;
     }
     if (plan->kind == PLAN_WALL_TRAP) {
         if (trap_commit_ok(plan, self, heading, ball)) {
@@ -306,33 +286,33 @@ static void stage_follow_curve(SoccerFrame *frame) {
             trap_start_fix(soccer, frame->now, self, heading, 0);
             frame->motion = (Motion){0, 0};
         }
-        return;
+        return SKILL_RUNNING;
     }
     Vec2 shot_dir = plan->push_dir;
     double lateral = fabs((self.x - ball.x) * shot_dir.y - (self.y - ball.y) * shot_dir.x);
     double heading_err = fabs(wrap(plan->approach_heading - heading));
     if (heading_err < (soccer->reverse_in ? 0.5 : CTRL_CURVE_ALIGN_RAD) &&
         lateral < (soccer->reverse_in ? 6.0 : CTRL_CURVE_LAT_CM)) {
-        begin_strike(frame, 1);
         frame->motion = steer_curve(self, heading, carrot, CTRL_V_STRIKE, CTRL_CURVE_PIVOT_RAD);
-    } else {
-        begin_align(frame);
-        frame->motion = (Motion){0, 0};
+        return SKILL_DONE;
     }
+    frame->motion = (Motion){0, 0};
+    return SKILL_FAILED;
 }
 
 // no smooth path, go waypoint by waypoint
-static void stage_follow_waypoints(SoccerFrame *frame) {
+static SkillStatus stage_follow_waypoints(SoccerFrame *frame) {
     Soccer *soccer = frame->soccer;
     const Plan *plan = &soccer->plan;
     Vec2 self = frame->self;
     Vec2 target = plan->wp[soccer->wp_index];
     frame->info.target = target;
+    SkillStatus status = SKILL_RUNNING;
     if (dist(self, target) < CTRL_ARRIVE_CM + (soccer->wp_index + 1 < plan->nwp ? 4.0 : 0.0)) {
         if (soccer->wp_index + 1 < plan->nwp)
             soccer->wp_index++;
         else if (plan->kind != PLAN_WALL_TRAP)
-            begin_align(frame);
+            status = SKILL_FAILED;
         else if (trap_commit_ok(plan, self, frame->heading, frame->ball))
             trap_start_strike(soccer, frame->now, frame->ball);
         else
@@ -342,20 +322,21 @@ static void stage_follow_waypoints(SoccerFrame *frame) {
     int arrived;
     frame->motion = steer_to_point(self, frame->heading, target, &soccer->gear, 0, CTRL_V_TRANSIT,
                                    CTRL_ARRIVE_CM * 0.5, &arrived);
+    return status;
 }
 
 // get to the spot we shoot from
-void skill_shot_stage(SoccerFrame *frame) {
-    if (stage_grab_wall_ball(frame) || stage_with_arcs(frame))
-        return;
+SkillStatus skill_shot_stage(SoccerFrame *frame) {
+    SkillStatus status = SKILL_RUNNING;
+    if (stage_grab_wall_ball(frame) || stage_with_arcs(frame, &status))
+        return status;
     if (frame->soccer->curve_ok && frame->soccer->n_path >= 2)
-        stage_follow_curve(frame);
-    else
-        stage_follow_waypoints(frame);
+        return stage_follow_curve(frame);
+    return stage_follow_waypoints(frame);
 }
 
 // turn to face the shot
-void skill_shot_align(SoccerFrame *frame) {
+SkillStatus skill_shot_align(SoccerFrame *frame) {
     Soccer *soccer = frame->soccer;
     const Plan *plan = &soccer->plan;
     double now = frame->now;
@@ -363,29 +344,23 @@ void skill_shot_align(SoccerFrame *frame) {
         frame->motion =
             trap_fix_step(soccer, &frame->field, frame->world, frame->self, frame->heading, frame->ball, now);
         frame->info.target = frame->ball;
-        return;
+        return SKILL_RUNNING;
     }
     double err = wrap(plan->approach_heading - frame->heading);
     frame->motion = pivot(err, align_tol());
     frame->info.target = plan->strike_pos;
     // drifted off the spot, drive back to it
-    if (fabs(dist(frame->self, plan->strike_pos)) > 12.0) {
-        soccer->phase = PHASE_TRANSIT;
-        soccer->wp_index = plan->nwp - 1;
-        soccer->phase_t = now;
-        return;
-    }
+    if (fabs(dist(frame->self, plan->strike_pos)) > 12.0)
+        return SKILL_FAILED;
     if (fabs(err) <= align_tol())
         soccer->align_ok++;
     else
         soccer->align_ok = 0;
 
-    // strike once steady, or if close enough and we have spent too long
-    if (soccer->align_ok >= 4 || (now - soccer->phase_t > 3.0 && fabs(err) < 0.3) ||
-        now - soccer->phase_t > ALIGN_MAX_S)
-        begin_strike(frame, plan->reverse ? -1 : 1);
-    else if (now - soccer->phase_t > 5.0)
-        soccer->have_plan = 0;
+    // strike once steady, or if close enough, or out of time
+    int ready = soccer->align_ok >= 4 || (now - soccer->phase_t > 3.0 && fabs(err) < 0.3) ||
+                now - soccer->phase_t > ALIGN_MAX_S;
+    return ready ? SKILL_DONE : SKILL_RUNNING;
 }
 
 // how this strike is being aimed
@@ -482,7 +457,7 @@ static void strike_try_swing(SoccerFrame *frame, const StrikeAim *aim) {
     const Plan *plan = &soccer->plan;
     double now = frame->now, heading = frame->heading;
     Vec2 self = frame->self, ball = frame->ball;
-    if (!(soccer->swing_stage == 0 &&
+    if (!(soccer->swinger.stage == 0 &&
           (world->ball.valid || soccer->ball_mem.state == BALL_VISIBLE || soccer->ball_mem.age < 0.3)))
         return;
 
@@ -540,14 +515,14 @@ static int pushing_into_them(const SoccerFrame *frame) {
 }
 
 // push or swing the ball at the target
-void skill_shot_strike(SoccerFrame *frame) {
+SkillStatus skill_shot_strike(SoccerFrame *frame) {
     Soccer *soccer = frame->soccer;
     const World *world = frame->world;
     double now = frame->now, heading = frame->heading;
     Vec2 self = frame->self, ball = frame->ball;
     if (soccer->plan.kind == PLAN_WALL_TRAP) {
         wall_strike(frame);
-        return;
+        return SKILL_RUNNING;
     }
 
     StrikeAim aim = strike_follow_line(frame);
@@ -569,9 +544,8 @@ void skill_shot_strike(SoccerFrame *frame) {
         soccer->contact_t = now;
     }
     if (swung || pushing_into_them(frame)) {
-        begin_follow(frame);
         frame->motion = (Motion){0, 0};
-        return;
+        return SKILL_DONE;
     }
 
     // stop once the ball got away, we are close to their end, or we have carried long enough
@@ -582,14 +556,13 @@ void skill_shot_strike(SoccerFrame *frame) {
                   now - soccer->contact_t > SWING_CARRY_MAX_S;
     else if (soccer->in_contact)
         release = now - soccer->contact_t > CTRL_FOLLOW_S;
-    if (release || now - soccer->phase_t > CTRL_STRIKE_TIMEOUT_S + (aim.swinger ? SWING_CARRY_MAX_S : 0.0))
-        begin_follow(frame);
+    int over =
+        release || now - soccer->phase_t > CTRL_STRIKE_TIMEOUT_S + (aim.swinger ? SWING_CARRY_MAX_S : 0.0);
+    return over ? SKILL_DONE : SKILL_RUNNING;
 }
 
 // short pause then plan again
-void skill_follow_through(SoccerFrame *frame) {
-    Soccer *soccer = frame->soccer;
+SkillStatus skill_follow_through(SoccerFrame *frame) {
     frame->motion = (Motion){0, 0};
-    if (frame->now - soccer->phase_t > 0.25)
-        soccer->have_plan = 0;
+    return frame->now - frame->soccer->phase_t > 0.25 ? SKILL_DONE : SKILL_RUNNING;
 }

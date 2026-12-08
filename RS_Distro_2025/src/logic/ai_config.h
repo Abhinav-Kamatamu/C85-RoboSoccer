@@ -294,7 +294,21 @@ static inline double field_h_cm(void) {
 #define AB_GAP_S 0.5
 
 // **** penalty ****
-#define PENALTY_READY_FRAMES 5 // frames in a row we must see ourselves and the ball
+#define PENALTY_READY_FRAMES 5      // frames in a row we must see ourselves and the ball
+#define PENALTY_STAGE_MAX_S 8.0     // back off and retry if staging takes this long
+#define PENALTY_ALIGN_TOL_RAD 0.06  // heading error that counts as aimed
+#define PENALTY_ALIGN_FRAMES 4      // frames in a row we must be aimed
+#define PENALTY_ALIGN_MAX_S 3.0     // then take the shot with what we have
+#define PENALTY_LAT_CM 4.0          // allowed distance beside the shot line
+#define PENALTY_RUNUP_CM 46.0 // start this far behind the ball when there is room
+#define PENALTY_STRIKE_V 42.0       // run up speed, slower left the ball short of the goal
+#define PENALTY_KICK_LEAD_CM 3.0    // swing this early to cover the delay
+#define PENALTY_AFTER_KICK_S 0.15   // keep pushing this long after swinging
+#define PENALTY_TOUCH_MAX_S 0.5     // never push the ball longer than this, or it is dragging
+#define PENALTY_STRIKE_MAX_S 3.0    // give up on a strike that never reaches the ball
+#define PENALTY_BACK_OFF_S 0.7
+#define CHASE_ALIGN_MAX_S 1.2
+#define CHASE_WATCH_S 0.6           // let the ball roll before lining up again
 
 // **** switches that can be set from the terminal on match day, read once ****
 typedef struct {

@@ -52,24 +52,6 @@ Motion steer_to_point(Vec2 pos, double heading, Vec2 target, int *gear_state, in
     return motion;
 }
 
-// start a stage of the swing
-static void swing_set(Soccer *soccer, int stage, int power, double now) {
-    soccer->swing_stage = stage;
-    soccer->swing_out = power;
-    soccer->swing_new = 1;
-    soccer->swing_t = now;
-}
-
-// kick, pause and return, always finishes the sequence
-void swing_update(Soccer *soccer, double now) {
-    if (soccer->swing_stage == 1 && now - soccer->swing_t >= SWING_KICK_S)
-        swing_set(soccer, 2, 0, now);
-    else if (soccer->swing_stage == 2 && now - soccer->swing_t >= 0.05)
-        swing_set(soccer, 3, 25, now);
-    else if (soccer->swing_stage == 3 && now - soccer->swing_t >= SWING_RETURN_S)
-        swing_set(soccer, 0, 0, now);
-}
-
 static double hit_offset_deg(Soccer *soccer) {
     if (!soccer->hit_offset_set) {
         soccer->hit_offset_deg = HIT_OFFSET_DEG;
@@ -153,9 +135,9 @@ void swing_adapt_update(Soccer *soccer, const World *world, double now) {
     }
 }
 
-// kick with the swinger
+// kick with the swinger, softer for a bank shot
 void swing_fire(Soccer *soccer, double now, int bank) {
-    swing_set(soccer, 1, -(int)(bank ? SWING_BANK_POWER : SWING_POWER), now);
+    swinger_fire(&soccer->swinger, now, (int)(bank ? SWING_BANK_POWER : SWING_POWER));
 }
 
 // a point a bit further along the path to aim at

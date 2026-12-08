@@ -11,7 +11,6 @@ static inline double align_tol(void) { return SWING_ALIGN_TOL_RAD; }
 Motion pivot(double err, double tol);
 Motion steer_to_point(Vec2 pos, double heading, Vec2 target, int *gear_state, int lock_gear, double v_max,
                       double stop_r, int *arrived);
-void swing_update(Soccer *soccer, double now);
 int hit_direction(Soccer *soccer, double now, double *out);
 void swing_adapt_update(Soccer *soccer, const World *world, double now);
 void swing_fire(Soccer *soccer, double now, int bank);

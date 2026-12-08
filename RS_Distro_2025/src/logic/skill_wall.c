@@ -519,7 +519,7 @@ static void trap_carry(SoccerFrame *frame) {
         return;
     }
     // swing if our heading would put it in the mouth
-    if (soccer->swing_stage == 0 && world->ball.valid) {
+    if (soccer->swinger.stage == 0 && world->ball.valid) {
         double ball_fwd = (ball.x - self.x) * cos(heading) + (ball.y - self.y) * sin(heading);
         double ball_lat = -(ball.x - self.x) * sin(heading) + (ball.y - self.y) * cos(heading);
         double to_wall = field_inner_x(field, 0) - ball.x, y_hit = ball.y + to_wall * tan(heading);

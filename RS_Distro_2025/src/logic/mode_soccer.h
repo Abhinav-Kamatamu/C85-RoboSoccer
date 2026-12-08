@@ -10,6 +10,7 @@
 #include "pose.h"
 #include "abfilter.h"
 #include "skill_attack.h"
+#include "skill_swinger.h"
 #include "skill_defend.h"
 
 enum SoccerState {
@@ -96,10 +97,8 @@ typedef struct {
     double fallback_hold_t0, fallback_force_until;
 
     // swinger
-    int swing_stage; // 0 idle, 1 kicking, 2 pause, 3 returning
-    int swing_out;   // power to send to the swinger
-    int swing_new;
-    double swing_t, swing_carry_until;
+    Swinger swinger;
+    double swing_carry_until;
 #define HIT_HIST 24
 
     double heading_hist_t[HIT_HIST], heading_hist[HIT_HIST], turn_hist_t[HIT_HIST], turn_hist[HIT_HIST];
@@ -143,7 +142,6 @@ typedef struct {
     double trap_fix_t, trap_fix_prog_t, trap_fix_heading, trap_near_t, trap_away_t;
     Vec2 trap_fix_pos, trap_try_ball;
     int no_kickoff; // penalty and chase never charge
-    int quiet;      // penalty and chase print their own state names
     int state;
 } Soccer;
 
@@ -181,6 +179,5 @@ void mode_adapter_boost_if_stuck(const World *world, Motion motion);
 
 void soccer_init(Soccer *soccer);
 void soccer_step(Soccer *soccer, const World *world, Motion *out, SoccerInfo *info);
-void soccer_play_alone(Soccer *soccer, const World *world, Motion *out, SoccerInfo *info);
 
 #endif

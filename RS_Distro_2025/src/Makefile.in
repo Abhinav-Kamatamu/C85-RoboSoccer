@@ -116,7 +116,8 @@ am_roboSoccer_OBJECTS = roboSoccer.$(OBJEXT) \
 	logic/skills.$(OBJEXT) logic/skill_shot.$(OBJEXT) \
 	logic/skill_wall.$(OBJEXT) logic/skill_attack.$(OBJEXT) \
 	logic/skill_defend.$(OBJEXT) logic/skill_recover.$(OBJEXT) \
-	logic/skill_safety.$(OBJEXT) logic/soccer_sense.$(OBJEXT) \
+	logic/skill_safety.$(OBJEXT) logic/skill_swinger.$(OBJEXT) \
+	logic/skill_kick.$(OBJEXT) logic/soccer_sense.$(OBJEXT) \
 	logic/mode_soccer.$(OBJEXT) \
 	logic/mode_soccer_adapter.$(OBJEXT) \
 	logic/mode_penalty.$(OBJEXT) \
@@ -157,11 +158,12 @@ am__depfiles_remade = ./$(DEPDIR)/roboAI.Po ./$(DEPDIR)/roboSoccer.Po \
 	logic/$(DEPDIR)/perception.Po logic/$(DEPDIR)/plan.Po \
 	logic/$(DEPDIR)/pose.Po logic/$(DEPDIR)/role.Po \
 	logic/$(DEPDIR)/skill_attack.Po \
-	logic/$(DEPDIR)/skill_defend.Po \
+	logic/$(DEPDIR)/skill_defend.Po logic/$(DEPDIR)/skill_kick.Po \
 	logic/$(DEPDIR)/skill_recover.Po \
 	logic/$(DEPDIR)/skill_safety.Po logic/$(DEPDIR)/skill_shot.Po \
-	logic/$(DEPDIR)/skill_wall.Po logic/$(DEPDIR)/skills.Po \
-	logic/$(DEPDIR)/soccer_sense.Po logic/$(DEPDIR)/tpath.Po
+	logic/$(DEPDIR)/skill_swinger.Po logic/$(DEPDIR)/skill_wall.Po \
+	logic/$(DEPDIR)/skills.Po logic/$(DEPDIR)/soccer_sense.Po \
+	logic/$(DEPDIR)/tpath.Po
 am__mv = mv -f
 COMPILE = $(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) \
 	$(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS)
@@ -304,7 +306,7 @@ top_srcdir = @top_srcdir@
 roboSoccer_SOURCES = roboSoccer.c imagecapture/imageCapture.c imagecapture/avilib.c imagecapture/color.c imagecapture/gui.c imagecapture/imageProc.c imagecapture/svdDynamic.c imagecapture/utils.c imagecapture/v4l2uvc.c \
 			API/btcomm.c roboAI.c \
 			logic/geometry.c logic/drive.c logic/fsm.c logic/perception.c logic/pose.c logic/plan.c logic/tpath.c logic/ballmem.c logic/role.c \
-			logic/skills.c logic/skill_shot.c logic/skill_wall.c logic/skill_attack.c logic/skill_defend.c logic/skill_recover.c logic/skill_safety.c logic/soccer_sense.c \
+			logic/skills.c logic/skill_shot.c logic/skill_wall.c logic/skill_attack.c logic/skill_defend.c logic/skill_recover.c logic/skill_safety.c logic/skill_swinger.c logic/skill_kick.c logic/soccer_sense.c \
 			logic/mode_soccer.c logic/mode_soccer_adapter.c logic/mode_penalty.c logic/mode_penalty_adapter.c logic/mode_chase.c logic/mode_chase_adapter.c
 
 AM_CPPFLAGS = -fpermissive
@@ -453,6 +455,10 @@ logic/skill_recover.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
 logic/skill_safety.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
+logic/skill_swinger.$(OBJEXT): logic/$(am__dirstamp) \
+	logic/$(DEPDIR)/$(am__dirstamp)
+logic/skill_kick.$(OBJEXT): logic/$(am__dirstamp) \
+	logic/$(DEPDIR)/$(am__dirstamp)
 logic/soccer_sense.$(OBJEXT): logic/$(am__dirstamp) \
 	logic/$(DEPDIR)/$(am__dirstamp)
 logic/mode_soccer.$(OBJEXT): logic/$(am__dirstamp) \
@@ -508,9 +514,11 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/role.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/skill_attack.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/skill_defend.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/skill_kick.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/skill_recover.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/skill_safety.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/skill_shot.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/skill_swinger.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/skill_wall.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/skills.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@logic/$(DEPDIR)/soccer_sense.Po@am__quote@ # am--include-marker
@@ -697,9 +705,11 @@ distclean: distclean-am
 	-rm -f logic/$(DEPDIR)/role.Po
 	-rm -f logic/$(DEPDIR)/skill_attack.Po
 	-rm -f logic/$(DEPDIR)/skill_defend.Po
+	-rm -f logic/$(DEPDIR)/skill_kick.Po
 	-rm -f logic/$(DEPDIR)/skill_recover.Po
 	-rm -f logic/$(DEPDIR)/skill_safety.Po
 	-rm -f logic/$(DEPDIR)/skill_shot.Po
+	-rm -f logic/$(DEPDIR)/skill_swinger.Po
 	-rm -f logic/$(DEPDIR)/skill_wall.Po
 	-rm -f logic/$(DEPDIR)/skills.Po
 	-rm -f logic/$(DEPDIR)/soccer_sense.Po
@@ -776,9 +786,11 @@ maintainer-clean: maintainer-clean-am
 	-rm -f logic/$(DEPDIR)/role.Po
 	-rm -f logic/$(DEPDIR)/skill_attack.Po
 	-rm -f logic/$(DEPDIR)/skill_defend.Po
+	-rm -f logic/$(DEPDIR)/skill_kick.Po
 	-rm -f logic/$(DEPDIR)/skill_recover.Po
 	-rm -f logic/$(DEPDIR)/skill_safety.Po
 	-rm -f logic/$(DEPDIR)/skill_shot.Po
+	-rm -f logic/$(DEPDIR)/skill_swinger.Po
 	-rm -f logic/$(DEPDIR)/skill_wall.Po
 	-rm -f logic/$(DEPDIR)/skills.Po
 	-rm -f logic/$(DEPDIR)/soccer_sense.Po

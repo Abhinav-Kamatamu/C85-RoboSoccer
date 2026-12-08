@@ -66,9 +66,9 @@ void mode_soccer_step(struct RoboAI *ai, struct blob *blobs) {
     soccer_step(&soccer, &world, &motion, &info);
 
     // the swinger runs its own kick and return sequence
-    if (soccer.swing_new) {
-        soccer.swing_new = 0;
-        drive_set_aux_motor(SWINGER_PORT, soccer.swing_out);
+    if (soccer.swinger.fresh) {
+        soccer.swinger.fresh = 0;
+        drive_set_aux_motor(SWINGER_PORT, soccer.swinger.out);
     }
 
     Vec2 zero = {0, 0};

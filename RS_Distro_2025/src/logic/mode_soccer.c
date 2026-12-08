@@ -104,7 +104,7 @@ static void attack_frame(SoccerFrame *frame) {
     frame->motion = attack_control(&soccer->attack, &attack_in);
     if (soccer->attack.kick) {
         soccer->attack.kick = 0;
-        if (soccer->swing_stage == 0)
+        if (soccer->swinger.stage == 0)
             swing_fire(soccer, frame->now, 0);
     }
     soccer->have_plan = 0;
@@ -191,8 +191,9 @@ static SkillStatus run_kickoff(World *world, Motion *out) {
 
 static SkillStatus run_attack_stage(World *world, Motion *out) {
     (void)world;
-    skill_shot_stage(g_frame);
-    return frame_motion(out);
+    SkillStatus status = skill_shot_stage(g_frame);
+    *out = g_frame->motion;
+    return status;
 }
 
 static SkillStatus run_attack_run(World *world, Motion *out) {
@@ -203,20 +204,23 @@ static SkillStatus run_attack_run(World *world, Motion *out) {
 
 static SkillStatus run_attack_align(World *world, Motion *out) {
     (void)world;
-    skill_shot_align(g_frame);
-    return frame_motion(out);
+    SkillStatus status = skill_shot_align(g_frame);
+    *out = g_frame->motion;
+    return status;
 }
 
 static SkillStatus run_attack_strike(World *world, Motion *out) {
     (void)world;
-    skill_shot_strike(g_frame);
-    return frame_motion(out);
+    SkillStatus status = skill_shot_strike(g_frame);
+    *out = g_frame->motion;
+    return status;
 }
 
 static SkillStatus run_follow_through(World *world, Motion *out) {
     (void)world;
-    skill_follow_through(g_frame);
-    return frame_motion(out);
+    SkillStatus status = skill_follow_through(g_frame);
+    *out = g_frame->motion;
+    return status;
 }
 
 static SkillStatus run_recover(World *world, Motion *out) {
@@ -261,12 +265,76 @@ static SkillStatus run_lost(World *world, Motion *out) {
     return frame_motion(out);
 }
 
-// a state can go straight to any other, so every row asks the same question
-static int next_state(World *world, SkillStatus status, double t) {
+static void start_strike(SoccerFrame *frame, int gear) {
+    Soccer *soccer = frame->soccer;
+    soccer->phase = PHASE_STRIKE;
+    soccer->phase_t = frame->now;
+    soccer->strike_ball_start = frame->ball;
+    soccer->in_contact = 0;
+    soccer->gear = gear;
+}
+
+// arrived lined up we strike, arrived crooked we turn on the spot first
+static int next_after_stage(World *world, SkillStatus status, double t) {
+    (void)world;
+    (void)t;
+    if (status == SKILL_DONE) {
+        start_strike(g_frame, 1);
+        return S_ATTACK_STRIKE;
+    }
+    if (status == SKILL_FAILED) {
+        g_frame->soccer->phase = PHASE_ALIGN;
+        g_frame->soccer->phase_t = g_frame->now;
+        g_frame->soccer->align_ok = 0;
+        return S_ATTACK_ALIGN;
+    }
+    return S_ATTACK_STAGE;
+}
+
+// aimed we strike, drifted we drive back to the spot
+static int next_after_align(World *world, SkillStatus status, double t) {
+    (void)world;
+    (void)t;
+    Soccer *soccer = g_frame->soccer;
+    if (status == SKILL_DONE) {
+        start_strike(g_frame, soccer->plan.reverse ? -1 : 1);
+        return S_ATTACK_STRIKE;
+    }
+    if (status == SKILL_FAILED) {
+        soccer->phase = PHASE_TRANSIT;
+        soccer->wp_index = soccer->plan.nwp - 1;
+        soccer->phase_t = g_frame->now;
+        return S_ATTACK_STAGE;
+    }
+    return S_ATTACK_ALIGN;
+}
+
+static int next_after_strike(World *world, SkillStatus status, double t) {
+    (void)world;
+    (void)t;
+    if (status != SKILL_DONE)
+        return S_ATTACK_STRIKE;
+    g_frame->soccer->phase = PHASE_FOLLOW;
+    g_frame->soccer->phase_t = g_frame->now;
+    return S_FOLLOW_THROUGH;
+}
+
+// the shot is over, drop the plan so a new one starts from staging
+static int next_after_follow(World *world, SkillStatus status, double t) {
+    (void)world;
+    (void)t;
+    if (status != SKILL_DONE)
+        return S_FOLLOW_THROUGH;
+    g_frame->soccer->have_plan = 0;
+    return S_ATTACK_STAGE;
+}
+
+// no steps of its own, what happens next is picked from what we see next frame
+static int next_reselect(World *world, SkillStatus status, double t) {
     (void)world;
     (void)status;
     (void)t;
-    return choose_state(g_frame);
+    return g_frame->info.state;
 }
 
 static SkillStatus run_ready(World *world, Motion *out) {
@@ -275,43 +343,36 @@ static SkillStatus run_ready(World *world, Motion *out) {
 }
 
 static const StateDef g_soccer_states[] = {
-    {S_READY, "S_READY", run_ready, next_state},
-    {S_KICKOFF, "S_KICKOFF", run_kickoff, next_state},
-    {S_ATTACK_STAGE, "S_ATTACK_STAGE", run_attack_stage, next_state},
-    {S_ATTACK_RUN, "S_ATTACK_RUN", run_attack_run, next_state},
-    {S_ATTACK_ALIGN, "S_ATTACK_ALIGN", run_attack_align, next_state},
-    {S_ATTACK_STRIKE, "S_ATTACK_STRIKE", run_attack_strike, next_state},
-    {S_FOLLOW_THROUGH, "S_FOLLOW_THROUGH", run_follow_through, next_state},
-    {S_RECOVER, "S_RECOVER", run_recover, next_state},
-    {S_LEAVE_GOAL, "S_LEAVE_GOAL", run_leave_goal, next_state},
-    {S_UNSTICK, "S_UNSTICK", run_unstick, next_state},
-    {S_DEFEND_POSITION, "S_DEFEND_POSITION", run_defend, next_state},
-    {S_HOLD_BLOCK, "S_HOLD_BLOCK", run_hold_block, next_state},
-    {S_DEFEND_KEEP, "S_DEFEND_KEEP", run_defend, next_state},
-    {S_DEFEND_INTERCEPT, "S_DEFEND_INTERCEPT", run_defend, next_state},
-    {S_DEFEND_CHARGE, "S_DEFEND_CHARGE", run_defend, next_state},
-    {S_SEARCH, "S_SEARCH", run_search, next_state},
-    {S_LOST, "S_LOST", run_lost, next_state},
+    {S_READY, "S_READY", run_ready, next_reselect},
+    {S_KICKOFF, "S_KICKOFF", run_kickoff, next_reselect},
+    {S_ATTACK_STAGE, "S_ATTACK_STAGE", run_attack_stage, next_after_stage},
+    {S_ATTACK_RUN, "S_ATTACK_RUN", run_attack_run, next_reselect},
+    {S_ATTACK_ALIGN, "S_ATTACK_ALIGN", run_attack_align, next_after_align},
+    {S_ATTACK_STRIKE, "S_ATTACK_STRIKE", run_attack_strike, next_after_strike},
+    {S_FOLLOW_THROUGH, "S_FOLLOW_THROUGH", run_follow_through, next_after_follow},
+    {S_RECOVER, "S_RECOVER", run_recover, next_reselect},
+    {S_LEAVE_GOAL, "S_LEAVE_GOAL", run_leave_goal, next_reselect},
+    {S_UNSTICK, "S_UNSTICK", run_unstick, next_reselect},
+    {S_DEFEND_POSITION, "S_DEFEND_POSITION", run_defend, next_reselect},
+    {S_HOLD_BLOCK, "S_HOLD_BLOCK", run_hold_block, next_reselect},
+    {S_DEFEND_KEEP, "S_DEFEND_KEEP", run_defend, next_reselect},
+    {S_DEFEND_INTERCEPT, "S_DEFEND_INTERCEPT", run_defend, next_reselect},
+    {S_DEFEND_CHARGE, "S_DEFEND_CHARGE", run_defend, next_reselect},
+    {S_SEARCH, "S_SEARCH", run_search, next_reselect},
+    {S_LOST, "S_LOST", run_lost, next_reselect},
 };
 #define N_SOCCER_STATES (int)(sizeof(g_soccer_states) / sizeof(g_soccer_states[0]))
 
-// run one row of the table
+// run one row of the table, then let it move on if it has finished its step
 static void soccer_run_state(SoccerFrame *frame, int state) {
     const StateDef *row = fsm_find(g_soccer_states, N_SOCCER_STATES, state);
     World world = *frame->world;
     Motion out;
     g_frame = frame;
-    row->run(&world, &out);
+    SkillStatus status = row->run(&world, &out);
     frame->motion = out;
     frame->info.state = state;
-}
-
-// follow the arrow out of the current state using what we see now
-static int soccer_next_state(SoccerFrame *frame) {
-    const StateDef *row = fsm_find(g_soccer_states, N_SOCCER_STATES, frame->soccer->state);
-    World world = *frame->world;
-    g_frame = frame;
-    return row->next(&world, SKILL_RUNNING, 0);
+    row->next(&world, status, 0);
 }
 
 // one frame of soccer
@@ -337,7 +398,7 @@ void soccer_step(Soccer *soccer, const World *seen, Motion *out, SoccerInfo *inf
         soccer->stall_t0 = 0;
     }
     soccer->last_step_t = now;
-    swing_update(soccer, now);
+    swinger_update(&soccer->swinger, now);
     swing_adapt_update(soccer, &world, now);
     frame.world = &world;
     frame.now = now;
@@ -348,7 +409,7 @@ void soccer_step(Soccer *soccer, const World *seen, Motion *out, SoccerInfo *inf
         soccer->last_self_t = now;
         estimate_pose(&frame);
         track_objects(&frame);
-        soccer_run_state(&frame, soccer_next_state(&frame));
+        soccer_run_state(&frame, choose_state(&frame));
         safety_filters(&frame);
         // a kickoff overrides whatever was chosen
         if (kickoff_active(&frame))
@@ -364,22 +425,11 @@ void soccer_step(Soccer *soccer, const World *seen, Motion *out, SoccerInfo *inf
     }
 
     if (frame.info.state != soccer->state) {
-        if (!soccer->quiet)
-            fsm_log_transition(g_soccer_states, N_SOCCER_STATES, soccer->state, frame.info.state, now,
-                               frame.info.state == S_KICKOFF || frame.info.state == S_LOST ? "pre-empt"
-                                                                                           : "next");
+        fsm_log_transition(g_soccer_states, N_SOCCER_STATES, soccer->state, frame.info.state, now,
+                           frame.info.state == S_KICKOFF || frame.info.state == S_LOST ? "pre-empt" : "next");
         soccer->state = frame.info.state;
     }
     *out = frame.motion;
     if (info_out)
         *info_out = frame.info;
-}
-
-// soccer with nobody else on the field, shared by penalty and chase
-void soccer_play_alone(Soccer *soccer, const World *world, Motion *out, SoccerInfo *info) {
-    World alone = *world;
-    alone.opp.valid = 0;
-    soccer->no_kickoff = 1;
-    soccer->quiet = 1;
-    soccer_step(soccer, &alone, out, info);
 }
