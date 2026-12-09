@@ -1,0 +1,30 @@
+digraph chase {
+  graph [rankdir=TB, compound=true, newrank=true, fontname="Helvetica", fontsize=22, labelloc=t, label="Mode 2  Chase the ball  (states 200 to 299)", nodesep=1.0, ranksep=0.85, pad=0.4];
+  node [shape=box, style="rounded,filled", fontname="Helvetica", margin="0.22,0.12", penwidth=1.6];
+  edge [fontname="Helvetica", fontsize=11, color="#333333", arrowsize=0.9, penwidth=1.2];
+  n200 [label=<<B><FONT POINT-SIZE="15">200  C_IDENTIFY</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">id_bot()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">provided by the starter code</FONT>>, fillcolor="#e4e4e4", color="#6e6e6e"];
+  n201 [label=<<B><FONT POINT-SIZE="15">201  C_READY</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">run_ready()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">wait for a clear view</FONT>>, fillcolor="#e8f0fb", color="#34639c"];
+  n210 [label=<<B><FONT POINT-SIZE="15">210  C_CHASE</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">kick_chase()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">drive to wherever the ball is</FONT>>, fillcolor="#e8f0fb", color="#34639c"];
+  n230 [label=<<B><FONT POINT-SIZE="15">230  C_KICK</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">kick_swing()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">swing at it</FONT>>, fillcolor="#fdeada", color="#bf5b22"];
+  n240 [label=<<B><FONT POINT-SIZE="15">240  C_FOLLOW_THROUGH</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">run_watch()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">watch it roll</FONT>>, fillcolor="#e8f0fb", color="#34639c"];
+  n250 [label=<<B><FONT POINT-SIZE="15">250  C_REPOSITION</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">kick_back_off()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">back off before another try</FONT>>, fillcolor="#fbe5e5", color="#a82c2c"];
+  n260 [label=<<B><FONT POINT-SIZE="15">260  C_LEAVE_GOAL</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">kick_leave_goal()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">get away from a goal</FONT>>, fillcolor="#fbe5e5", color="#a82c2c"];
+  n291 [label=<<B><FONT POINT-SIZE="15">291  C_SEARCH</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">run_search()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">go to the last sighting</FONT>>, fillcolor="#e8f0fb", color="#34639c"];
+  n295 [label=<<B><FONT POINT-SIZE="15">295  C_LOST</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">run_hold()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">cannot see ourselves</FONT>>, fillcolor="#fbe5e5", color="#a82c2c"];
+  n200 -> n201 [label="  self identified  "];
+  n201 -> n210 [label="  self and ball seen 5 frames  ", weight=10];
+  n210 -> n230 [label="  ball in reach of the swinger  ", weight=10];
+  n230 -> n240 [label="  after 0.15 s  ", weight=10];
+  n240 -> n210 [label="  after 0.4 s  "];
+  n210 -> n250 [label="  ball beside us,  \n  stalled or 5 s  "];
+  n250 -> n210 [label="  after 0.7 s  "];
+  n260 -> n210 [label="  back on the field  "];
+  n291 -> n210 [label="  ball seen again  "];
+  n295 -> n210 [label="  seen again  "];
+  any [label="ANY STATE", shape=ellipse, style=dashed, color="#a82c2c", fontcolor="#a82c2c", fontname="Helvetica", fontsize=13];
+  any -> n260 [label="  close to a goal  \n  (not while kicking)  ", style=dashed, color="#a82c2c", fontcolor="#a82c2c"];
+  any -> n291 [label="  ball gone 1 s or  \n  in their goal  ", style=dashed, color="#a82c2c", fontcolor="#a82c2c"];
+  any -> n295 [label="  unseen for 0.3 s  ", style=dashed, color="#a82c2c", fontcolor="#a82c2c"];
+  {rank=same; n200; any;}
+  {rank=same; n201; n260; n291; n295;}
+}

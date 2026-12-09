@@ -1,0 +1,62 @@
+digraph soccer {
+  graph [rankdir=TB, compound=true, newrank=true, fontname="Helvetica", fontsize=22, labelloc=t, label="Mode 0  Soccer  (states 0 to 99)\nArrows are the usual moves, every frame we go to whichever state fits what we see", nodesep=1.0, ranksep=0.9, pad=0.4];
+  node [shape=box, style="rounded,filled", fontname="Helvetica", margin="0.22,0.12", penwidth=1.6];
+  edge [fontname="Helvetica", fontsize=11, color="#333333", arrowsize=0.9, penwidth=1.2];
+  n0 [label=<<B><FONT POINT-SIZE="15">0  S_IDENTIFY</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">id_bot()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">provided by the starter code</FONT>>, fillcolor="#e4e4e4", color="#6e6e6e"];
+  n1 [label=<<B><FONT POINT-SIZE="15">1  S_READY</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">soccer_init()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">first frame</FONT>>, fillcolor="#e8f0fb", color="#34639c"];
+  subgraph cluster_attack {
+    labelloc="t"; label="Attack"; fontsize=15; fontcolor="#34639c"; style="rounded"; color="#34639c"; penwidth=1.8; margin=18;
+    n15 [label=<<B><FONT POINT-SIZE="15">15  S_ATTACK_RUN</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">attack_control()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">curve straight in, carry and swing</FONT>>, fillcolor="#fdeada", color="#bf5b22"];
+    n10 [label=<<B><FONT POINT-SIZE="15">10  S_ATTACK_STAGE</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">skill_shot_stage()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">planned shot, get behind the ball</FONT>>, fillcolor="#e8f0fb", color="#34639c"];
+    n20 [label=<<B><FONT POINT-SIZE="15">20  S_ATTACK_ALIGN</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">skill_shot_align()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">turn to face the shot</FONT>>, fillcolor="#e8f0fb", color="#34639c"];
+    n30 [label=<<B><FONT POINT-SIZE="15">30  S_ATTACK_STRIKE</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">skill_shot_strike()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">push, swing or wall trap</FONT>>, fillcolor="#fdeada", color="#bf5b22"];
+    n40 [label=<<B><FONT POINT-SIZE="15">40  S_FOLLOW_THROUGH</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">skill_follow_through()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">short pause</FONT>>, fillcolor="#e8f0fb", color="#34639c"];
+    n50 [label=<<B><FONT POINT-SIZE="15">50  S_RECOVER</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">skill_no_plan()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">no plan, work the ball loose</FONT>>, fillcolor="#e8f0fb", color="#34639c"];
+    n91 [label=<<B><FONT POINT-SIZE="15">91  S_SEARCH</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">skill_search()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">look where the ball should be</FONT>>, fillcolor="#e8f0fb", color="#34639c"];
+  }
+  subgraph cluster_defend {
+    labelloc="t"; label="Defend"; fontsize=15; fontcolor="#35803a"; style="rounded"; color="#35803a"; penwidth=1.8; margin=18;
+    n80 [label=<<B><FONT POINT-SIZE="15">80  S_DEFEND_POSITION</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">defend_step()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">get between ball and our goal</FONT>>, fillcolor="#e6f5e6", color="#35803a"];
+    n86 [label=<<B><FONT POINT-SIZE="15">86  S_DEFEND_INTERCEPT</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">defend_step()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">cut off a rolling ball</FONT>>, fillcolor="#e6f5e6", color="#35803a"];
+    n85 [label=<<B><FONT POINT-SIZE="15">85  S_DEFEND_KEEP</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">defend_step()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">stay in front of our goal</FONT>>, fillcolor="#e6f5e6", color="#35803a"];
+    n88 [label=<<B><FONT POINT-SIZE="15">88  S_DEFEND_CHARGE</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">defend_step()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">go and take the ball</FONT>>, fillcolor="#e6f5e6", color="#35803a"];
+    n81 [label=<<B><FONT POINT-SIZE="15">81  S_HOLD_BLOCK</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">skill_hold_block()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">wait on the blocking spot</FONT>>, fillcolor="#e6f5e6", color="#35803a"];
+  }
+  subgraph cluster_pre {
+    labelloc="b"; label="Pre empts, afterwards back to whichever state fits"; fontsize=15; fontcolor="#a82c2c"; style="rounded"; color="#a82c2c"; penwidth=1.8; margin=18;
+    n5 [label=<<B><FONT POINT-SIZE="15">5  S_KICKOFF</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">skill_kickoff()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">charge at the start</FONT>>, fillcolor="#fdeada", color="#bf5b22"];
+    n60 [label=<<B><FONT POINT-SIZE="15">60  S_LEAVE_GOAL</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">skill_leave_goal()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">get out of a goal area</FONT>>, fillcolor="#fbe5e5", color="#a82c2c"];
+    n70 [label=<<B><FONT POINT-SIZE="15">70  S_UNSTICK</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">skill_unstick()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">back away from a stall</FONT>>, fillcolor="#fbe5e5", color="#a82c2c"];
+    n95 [label=<<B><FONT POINT-SIZE="15">95  S_LOST</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">skill_creep_back()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">cannot see ourselves</FONT>>, fillcolor="#fbe5e5", color="#a82c2c"];
+  }
+  n0 -> n1 [label="  self identified  "];
+  n1 -> n15 [label="  ball in the open  "];
+  n1 -> n81 [label="  they are first  "];
+  n15 -> n10 [label="  ball on a wall  "];
+  n10 -> n15 [label="  ball in the open  "];
+  n10 -> n20 [label="  at the spot, crooked  "];
+  n10 -> n30 [label="  arrived lined up  "];
+  n20 -> n10 [label="  drifted off  "];
+  n20 -> n30 [label="  aimed or 1 s  "];
+  n30 -> n40 [label="  swung or ball gone  "];
+  n40 -> n10 [label="  after 0.25 s,  \n  new plan  "];
+  n10 -> n50 [label="  no plan  "];
+  n50 -> n10 [label="  plan found  "];
+  n15 -> n91 [label="  ball lost  "];
+  n91 -> n15 [label="  ball seen  "];
+  n15 -> n80 [label="  any attack state:  \n  they reach the ball first  \n  or a shot is coming  ", penwidth=2.6, color="#35803a", fontcolor="#35803a", constraint=false];
+  n88 -> n15 [label="  any defence state:  \n  we reach it first  ", penwidth=2.6, color="#34639c", fontcolor="#34639c", constraint=false];
+  n80 -> n86 [label="  ball rolling at our goal  "];
+  n86 -> n80 [label="  ball slowed  "];
+  n80 -> n85 [label="  ball near our goal  "];
+  n85 -> n80 [label="  ball moved away  "];
+  n80 -> n88 [label="  we are goal side  "];
+  n88 -> n80 [label="  off the line  "];
+  n81 -> n80 [label="  defence takes over  "];
+  any [label="ANY STATE", shape=ellipse, style=dashed, color="#a82c2c", fontcolor="#a82c2c", fontname="Helvetica", fontsize=13];
+  any -> n5 [label="  game just started,  \n  ball in the middle  ", style=dashed, color="#a82c2c", fontcolor="#a82c2c"];
+  any -> n60 [label="  not fully inside  \n  the field  ", style=dashed, color="#a82c2c", fontcolor="#a82c2c"];
+  any -> n70 [label="  driving but not  \n  moving 1.5 s  ", style=dashed, color="#a82c2c", fontcolor="#a82c2c"];
+  any -> n95 [label="  cannot see  \n  ourselves  ", style=dashed, color="#a82c2c", fontcolor="#a82c2c"];
+  {rank=same; n0; any;}
+}

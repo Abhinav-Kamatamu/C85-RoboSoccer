@@ -1,0 +1,32 @@
+digraph penalty {
+  graph [rankdir=TB, compound=true, newrank=true, fontname="Helvetica", fontsize=22, labelloc=t, label="Mode 1  Penalty shot  (states 100 to 199)", nodesep=1.0, ranksep=0.75, pad=0.4];
+  node [shape=box, style="rounded,filled", fontname="Helvetica", margin="0.22,0.12", penwidth=1.6];
+  edge [fontname="Helvetica", fontsize=11, color="#333333", arrowsize=0.9, penwidth=1.2];
+  n100 [label=<<B><FONT POINT-SIZE="15">100  P_IDENTIFY</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">id_bot()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">provided by the starter code</FONT>>, fillcolor="#e4e4e4", color="#6e6e6e"];
+  n101 [label=<<B><FONT POINT-SIZE="15">101  P_READY</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">run_ready()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">wait for a clear view</FONT>>, fillcolor="#e8f0fb", color="#34639c"];
+  n110 [label=<<B><FONT POINT-SIZE="15">110  P_STAGE</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">kick_stage()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">drive behind the ball</FONT>>, fillcolor="#e8f0fb", color="#34639c"];
+  n120 [label=<<B><FONT POINT-SIZE="15">120  P_ALIGN</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">kick_align()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">turn until aimed</FONT>>, fillcolor="#e8f0fb", color="#34639c"];
+  n130 [label=<<B><FONT POINT-SIZE="15">130  P_STRIKE</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">kick_strike()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">short run up, swing, stop</FONT>>, fillcolor="#fdeada", color="#bf5b22"];
+  n190 [label=<<B><FONT POINT-SIZE="15">190  P_SHOT_DONE</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">run_hold()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">one shot taken, stay put</FONT>>, fillcolor="#fff4cc", color="#9a7a00"];
+  n150 [label=<<B><FONT POINT-SIZE="15">150  P_REPOSITION</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">kick_back_off()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">back off before another try</FONT>>, fillcolor="#fbe5e5", color="#a82c2c"];
+  n160 [label=<<B><FONT POINT-SIZE="15">160  P_LEAVE_GOAL</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">kick_leave_goal()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">get away from a goal</FONT>>, fillcolor="#fbe5e5", color="#a82c2c"];
+  n195 [label=<<B><FONT POINT-SIZE="15">195  P_LOST</FONT></B><BR/><FONT POINT-SIZE="12" FACE="Courier">run_hold()</FONT><BR/><FONT POINT-SIZE="11" COLOR="#555555">cannot see ourselves</FONT>>, fillcolor="#fbe5e5", color="#a82c2c"];
+  n100 -> n101 [label="  self identified  "];
+  n101 -> n110 [label="  self and ball seen 5 frames  ", weight=10];
+  n110 -> n120 [label="  at the run up spot  ", weight=10];
+  n120 -> n130 [label="  aimed 9 frames,  \n  or 4 s and nearly aimed  ", weight=10];
+  n130 -> n190 [label="  reached the ball,  \n  0.5 s at most  ", weight=10];
+  n110 -> n110 [label="  ball moved,  \n  plan again  ", tailport=w, headport=w];
+  n120 -> n110 [label="  beside the shot line  \n  or ball moved  "];
+  n110 -> n150 [label="  stalled or 5 s  "];
+  n120 -> n150 [label="  4 s and over 10 deg off  "];
+  n130 -> n150 [label="  never reached the ball  "];
+  n150 -> n110 [label="  after 0.7 s  "];
+  n160 -> n110 [label="  back on the field  "];
+  n195 -> n110 [label="  seen again  "];
+  any [label="ANY STATE", shape=ellipse, style=dashed, color="#a82c2c", fontcolor="#a82c2c", fontname="Helvetica", fontsize=13];
+  any -> n160 [label="  close to a goal  \n  (not while striking)  ", style=dashed, color="#a82c2c", fontcolor="#a82c2c"];
+  any -> n195 [label="  unseen for 0.3 s  ", style=dashed, color="#a82c2c", fontcolor="#a82c2c"];
+  {rank=same; n100; any;}
+  {rank=same; n101; n160; n195;}
+}
