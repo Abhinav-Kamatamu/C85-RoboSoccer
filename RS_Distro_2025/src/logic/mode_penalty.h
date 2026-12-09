@@ -6,7 +6,6 @@
 #include "world.h"
 #include "skill_kick.h"
 
-// same last two digits as the soccer state that does the same thing
 enum PenaltyState {
     P_READY = 101,      // wait until we see ourselves and the ball
     P_STAGE = 110,      // drive behind the ball

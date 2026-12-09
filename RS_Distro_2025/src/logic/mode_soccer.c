@@ -137,7 +137,7 @@ static int shot_state(SoccerFrame *frame, int attacking) {
     return step[soccer->phase];
 }
 
-// the state to move to, checked in order of importance
+// the next state to go to, based on order of importance
 static int choose_state(SoccerFrame *frame) {
     Soccer *soccer = frame->soccer;
     const World *world = frame->world;
@@ -183,7 +183,8 @@ static SkillStatus frame_motion(Motion *out) {
     return SKILL_RUNNING;
 }
 
-// state functions, each one calls one skill
+// *** State functions that call a skill ***
+
 static SkillStatus run_kickoff(World *world, Motion *out) {
     (void)world;
     skill_kickoff(g_frame);
@@ -287,7 +288,7 @@ static void start_strike(SoccerFrame *frame, int gear) {
     soccer->gear = gear;
 }
 
-// arrived lined up we strike, arrived crooked we turn on the spot first
+// Make sure that you are actually aligned before striking.
 static int next_after_stage(World *world, SkillStatus status, double t) {
     (void)world;
     (void)t;
@@ -304,7 +305,7 @@ static int next_after_stage(World *world, SkillStatus status, double t) {
     return S_ATTACK_STAGE;
 }
 
-// aimed we strike, drifted we drive back to the spot
+// After aligning, we strike. Else, we go back to the staging phase.
 static int next_after_align(World *world, SkillStatus status, double t) {
     (void)world;
     (void)t;
@@ -405,7 +406,7 @@ void soccer_step(Soccer *soccer, const World *seen, Motion *out, SoccerInfo *inf
         world.now = soccer->have_plan ? soccer->plan_t : 0.0;
     double now = world.now;
 
-    // first frame, or play resumed after a pause
+    // first frame or play resumed after a pause
     if (soccer->last_step_t <= 0 || now - soccer->last_step_t > 1.0 || now < soccer->last_step_t) {
         soccer->kick_arm_t = now > 0 ? now : 1e-9;
         soccer->charge_t0 = 0;

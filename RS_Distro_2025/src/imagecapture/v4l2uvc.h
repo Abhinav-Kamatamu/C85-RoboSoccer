@@ -37,8 +37,7 @@
 #include "dynctrl-logitech.h"
 
 
-// with a single buffer the camera dropped almost half its frames
-#define NB_BUFFER 3
+#define NB_BUFFER 3 // Used to be 1
 #define DHT_SIZE 432
 
 struct vdIn {

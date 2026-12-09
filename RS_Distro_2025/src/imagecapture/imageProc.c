@@ -544,7 +544,7 @@ void rgb2hsv(double R, double G, double B, double *Hu, double *S, double *V)
   {
    *Hu = (G - B) / C;
    if (*Hu < 0) *Hu = 6.0 + (*Hu);
-  } // the old formula mirrored pink hues onto orange
+  } // Paco's formula mirrored pink hues onto orange
   else if (*V==G) *Hu=((B-R)/C)+2.0;
   else *Hu=((R-G)/C)+4.0;
   *Hu=(*Hu)*60;

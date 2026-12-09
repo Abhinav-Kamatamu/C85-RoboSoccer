@@ -14,7 +14,7 @@ extern int sy;
 extern int botCol;
 extern int AIMode;
 
-// motor speed changes about 16 percent per volt, so correct for the battery once at the start
+// There may or may not be a motor speed chnage of 16% per volt, so we correct for it at the start
 void mode_adapter_init_battery(void) {
     static int done = 0;
     if (done)
@@ -29,7 +29,7 @@ void mode_adapter_init_battery(void) {
     }
 }
 
-// told to move but not budging, so push harder for a moment
+// If you don't move when asked to move, try a bit harder for a while.
 void mode_adapter_boost_if_stuck(const World *world, Motion motion) {
     static Vec2 ref;
     static double ref_heading, ref_t, boost_until;

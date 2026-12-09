@@ -294,22 +294,18 @@ static inline double field_h_cm(void) {
 #define AB_GAP_S 0.5
 
 // **** penalty ****
-#define PENALTY_READY_FRAMES 5     // frames in a row we must see ourselves and the ball
-#define PENALTY_STAGE_V 35.0       // speed for the plain approach
-#define PENALTY_STAGE_MAX_S 5.0    // back off and try the plain way if staging takes this long
-#define PENALTY_ALIGN_TOL_RAD 0.06 // heading error that counts as aimed
-#define PENALTY_ALIGN_FRAMES 9     // long enough still for the camera to confirm we are aimed
-#define PENALTY_ALIGN_MAX_S 4.0    // then take the shot with what we have
-#define PENALTY_ABORT_RAD 0.17     // this far off aim we will not strike
-#define PENALTY_LAT_CM 5.5         // allowed distance beside the shot line
-#define PENALTY_RUNUP_CM 46.0      // start this far behind the ball when there is room
-#define PENALTY_HIT_OFFSET_DEG 0.0 // measured on four shots, the ball leaves straight off our nose
-#define PENALTY_PULL_W -0.05       // our right wheel runs about 6 percent slow, measured on the motors
-#define PENALTY_STRIKE_V 42.0      // run up speed, slower left the ball short of the goal
-#define PENALTY_KICK_LEAD_CM 3.0   // swing this early to cover the delay
-#define PENALTY_AFTER_KICK_S 0.15  // keep pushing this long after swinging
-#define PENALTY_TOUCH_MAX_S 0.5    // never push the ball longer than this, or it is dragging
-#define PENALTY_STRIKE_MAX_S 3.0   // give up on a strike that never reaches the ball
+#define PENALTY_READY_FRAMES 5      // frames in a row we must see ourselves and the ball
+#define PENALTY_STAGE_MAX_S 8.0     // back off and retry if staging takes this long
+#define PENALTY_ALIGN_TOL_RAD 0.06  // heading error that counts as aimed
+#define PENALTY_ALIGN_FRAMES 4      // frames in a row we must be aimed
+#define PENALTY_ALIGN_MAX_S 3.0     // then take the shot with what we have
+#define PENALTY_LAT_CM 4.0          // allowed distance beside the shot line
+#define PENALTY_RUNUP_CM 46.0       // start this far behind the ball when there is room
+#define PENALTY_STRIKE_V 42.0       // run up speed, slower left the ball short of the goal
+#define PENALTY_KICK_LEAD_CM 3.0    // swing this early to cover the delay
+#define PENALTY_AFTER_KICK_S 0.15   // keep pushing this long after swinging
+#define PENALTY_TOUCH_MAX_S 0.5     // never push the ball longer than this, or it is dragging
+#define PENALTY_STRIKE_MAX_S 3.0    // give up on a strike that never reaches the ball
 #define PENALTY_BACK_OFF_S 0.7
 // spinning measured from our robot logs, it needs this much power to start and gives this per extra unit
 #define SPIN_START_POWER 22.0
@@ -323,7 +319,7 @@ static inline double field_h_cm(void) {
 #define CHASE_NEAR_V 30.0 // speed for the last stretch and the kick
 #define CHASE_WATCH_S 0.4 // let the ball roll before going after it
 
-// **** switches that can be set from the terminal on match day, read once ****
+// **** switches that can be set from the terminal on match day ****
 typedef struct {
     int kickoff;          // charge at the ball when play starts
     int clash;            // never back off from the other robot

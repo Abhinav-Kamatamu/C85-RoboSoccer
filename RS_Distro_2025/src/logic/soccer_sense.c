@@ -1,4 +1,4 @@
-// everything we work out before choosing a state
+// Everything we work out before choosing a state
 
 #include "soccer_sense.h"
 #include "skill_shot.h"

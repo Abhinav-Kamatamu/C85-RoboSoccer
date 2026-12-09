@@ -1,4 +1,4 @@
-// basic moves
+// This is a set of basic moves that we are going to be porting everywhere for eventual 'epic' use
 
 #ifndef LOGIC_SKILLS_H
 #define LOGIC_SKILLS_H

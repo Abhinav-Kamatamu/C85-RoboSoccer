@@ -14,17 +14,17 @@
 #include "skill_defend.h"
 
 enum SoccerState {
-    S_IDENTIFY = 0,          // provided, id_bot() in roboAI.c
+    S_IDENTIFY = 0,          // provided by id_bot() in roboAI.c
     S_READY = 1,             // first frame after identification
     S_KICKOFF = 5,           // charge the ball at the start
-    S_ATTACK_STAGE = 10,     // planned shot, get behind the ball
+    S_ATTACK_STAGE = 10,     // shot has been planned and is behind the ball
     S_ATTACK_RUN = 15,       // smooth attack straight in
     S_ATTACK_ALIGN = 20,     // turn to face the shot
     S_ATTACK_STRIKE = 30,    // push or swing the ball
     S_FOLLOW_THROUGH = 40,   // short pause then plan again
     S_RECOVER = 50,          // no plan, work the ball loose
     S_LEAVE_GOAL = 60,       // get out of a goal area
-    S_UNSTICK = 70,          // stalled, back away
+    S_UNSTICK = 70,          // if stalled we back away
     S_DEFEND_POSITION = 80,  // get between the ball and our goal
     S_HOLD_BLOCK = 81,       // wait on the blocking spot
     S_DEFEND_KEEP = 85,      // stay in front of our goal

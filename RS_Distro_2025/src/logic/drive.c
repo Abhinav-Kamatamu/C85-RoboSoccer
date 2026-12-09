@@ -1,4 +1,4 @@
-// sends motor commands to the brick
+// Sends motor commands to the brick
 
 #include "drive.h"
 #include "ai_config.h"
@@ -11,7 +11,7 @@
 #include <pthread.h>
 #include <time.h>
 
-// resend an unchanged command this often in case one got lost
+// Resend an unchanged command htis often in case one got lost
 #define RESEND_S 0.5
 #define STOP_SYNC_TIMEOUT_S 2
 

@@ -92,7 +92,7 @@ double Mrgb[4][3];                    // Corresponding reference RGB values
 double mcx,mcy;				          // Crosshair x and y
 int cornerIdx;				          // Index for manual corner selection
 int colourIdx;                        // Index for blob colour calibration
-double bgThresh = 700;                // lower than before so a pale ball is not erased
+double bgThresh = 700;          // Background subtract threshold
 double colThresh=.5;			      // Saturation threshold
 double colAngThresh=.975;		      // Colour angle threshold
 

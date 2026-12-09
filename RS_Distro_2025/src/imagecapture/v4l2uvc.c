@@ -673,7 +673,7 @@ int err =0;
 	perror("ioctl querycontrol error");
     } else if (queryctrl->flags & V4L2_CTRL_FLAG_DISABLED) {
 	printf("control %s disabled\n", (char *) queryctrl->name);
-    } else if (queryctrl->type == V4L2_CTRL_TYPE_BOOLEAN) {	// types are values, not bit flags
+    } else if (queryctrl->type == V4L2_CTRL_TYPE_BOOLEAN) {	// tWe had to use types here, not flags
 	return 1;
     } else if (queryctrl->type == V4L2_CTRL_TYPE_INTEGER || queryctrl->type == V4L2_CTRL_TYPE_MENU) {
 	return 0;
