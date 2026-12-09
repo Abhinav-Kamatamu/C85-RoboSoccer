@@ -8,6 +8,7 @@
 #include <math.h>
 #include <string.h>
 
+// no bad numbers
 static int vec_is_finite(Vec2 v) { return isfinite(v.x) && isfinite(v.y); }
 
 // a bad number from the camera costs one frame instead of the whole match

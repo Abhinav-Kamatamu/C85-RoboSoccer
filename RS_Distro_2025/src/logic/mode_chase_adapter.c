@@ -13,6 +13,7 @@ extern int sy;
 extern int botCol;
 extern int AIMode;
 
+// camera in, motors out for chase
 void mode_chase_step(struct RoboAI *ai, struct blob *blobs) {
     static int inited = 0;
     if (!inited) {

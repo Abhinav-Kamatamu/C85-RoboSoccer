@@ -3,6 +3,7 @@
 #include "skill_swinger.h"
 #include "ai_config.h"
 
+// send a new power to the arm
 static void swinger_set(Swinger *swinger, int stage, int power, double now) {
     swinger->stage = stage;
     swinger->out = power;
@@ -20,4 +21,5 @@ void swinger_update(Swinger *swinger, double now) {
         swinger_set(swinger, 0, 0, now);
 }
 
+// start a kick
 void swinger_fire(Swinger *swinger, double now, int power) { swinger_set(swinger, 1, -power, now); }

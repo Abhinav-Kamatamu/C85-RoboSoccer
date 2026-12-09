@@ -37,6 +37,7 @@ static pthread_cond_t g_done_cond = PTHREAD_COND_INITIALIZER;
 static pthread_t g_bt_thread;
 static int g_bt_thread_started = 0;
 
+// the motor thread, sends whatever is newest
 static void *bt_thread_fn(void *arg) {
     (void)arg;
     while (1) {
@@ -81,6 +82,7 @@ static void *bt_thread_fn(void *arg) {
     return NULL;
 }
 
+// start that thread the first time it is needed
 static void ensure_bt_thread_started(void) {
     if (g_bt_thread_started)
         return;
@@ -103,20 +105,22 @@ static void post_drive(int is_stop, int brake, int use_regulated, int lpower, in
     pthread_mutex_unlock(&g_cmd.lock);
 }
 
+// raise the weakest power we send
 void drive_set_min_power(double p) { g_min_power = p > MIN_MOVE_POWER ? p : MIN_MOVE_POWER; }
 
+// correct speeds for the battery level
 void drive_set_plant_scale(double s) {
     if (s > 0.5 && s < 2.0)
         g_plant_scale = s;
 }
 
 // scale both wheels up so the stronger one at least overcomes friction
-static void apply_min_power_pair(double *pl, double *pr) {
-    double mag = fmax(fabs(*pl), fabs(*pr));
+static void apply_min_power_pair(double *left_power, double *right_power) {
+    double mag = fmax(fabs(*left_power), fabs(*right_power));
     if (mag > 1e-9 && mag < g_min_power) {
         double scale = g_min_power / mag;
-        *pl *= scale;
-        *pr *= scale;
+        *left_power *= scale;
+        *right_power *= scale;
     }
 }
 
@@ -128,33 +132,35 @@ static double limit_power_step(double target, double last) {
 }
 
 // positive w turns right on the real robot since camera y points down
-void drive_shape_power(Motion motion, double *pl_out, double *pr_out) {
+void drive_shape_power(Motion motion, double *left_out, double *right_out) {
     double translate = plantmap_v_to_power(motion.v / (g_plant_scale * drive_gear()));
     double rotate = plantmap_w_to_power(motion.w / (g_plant_scale * drive_gear()), translate);
-    *pl_out = translate + rotate;
-    *pr_out = translate - rotate;
+    *left_out = translate + rotate;
+    *right_out = translate - rotate;
 }
 
+// turn a wanted speed and turn rate into wheel power and send it
 void drive_set(Motion motion) {
-    double pl, pr;
-    drive_shape_power(motion, &pl, &pr);
-    pl += MOTOR_TRIM_L;
-    pr += MOTOR_TRIM_R;
-    apply_min_power_pair(&pl, &pr);
+    double left_power, right_power;
+    drive_shape_power(motion, &left_power, &right_power);
+    left_power += MOTOR_TRIM_L;
+    right_power += MOTOR_TRIM_R;
+    apply_min_power_pair(&left_power, &right_power);
     // spins skip the ramp, a slowly ramped spin never breaks free
-    if (fabs((pl + pr) / 2.0) >= SPIN_TRANSLATE_MAX_POWER) {
-        pl = limit_power_step(pl, g_last_l);
-        pr = limit_power_step(pr, g_last_r);
+    if (fabs((left_power + right_power) / 2.0) >= SPIN_TRANSLATE_MAX_POWER) {
+        left_power = limit_power_step(left_power, g_last_l);
+        right_power = limit_power_step(right_power, g_last_r);
     }
-    mixer_priority_clip(&pl, &pr, MAX_POWER);
+    mixer_priority_clip(&left_power, &right_power, MAX_POWER);
 
     // optional, let the brick hold the wheel speed with its encoders while spinning
     int use_regulated = 0;
-    if (settings()->spin_reg && fabs((pl + pr) / 2.0) < SPIN_TRANSLATE_MAX_POWER && fabs(motion.w) > 0.15) {
+    if (settings()->spin_reg && fabs((left_power + right_power) / 2.0) < SPIN_TRANSLATE_MAX_POWER &&
+        fabs(motion.w) > 0.15) {
         double speed =
             clamp(fabs(motion.w) / settings()->spin_reg_gain, 6.0, 35.0) * (motion.w > 0 ? 1.0 : -1.0);
-        pl = speed;
-        pr = -speed;
+        left_power = speed;
+        right_power = -speed;
         use_regulated = 1;
     }
 
@@ -162,18 +168,20 @@ void drive_set(Motion motion) {
     static double last_send_t = -1;
     static int last_regulated = 0;
     double now_t = maintenant();
-    if (fabs(pl - g_last_l) < 1.0 && fabs(pr - g_last_r) < 1.0 && use_regulated == last_regulated &&
-        now_t - last_send_t < RESEND_S)
+    if (fabs(left_power - g_last_l) < 1.0 && fabs(right_power - g_last_r) < 1.0 &&
+        use_regulated == last_regulated && now_t - last_send_t < RESEND_S)
         return;
     last_regulated = use_regulated;
     last_send_t = now_t;
-    g_last_l = pl;
-    g_last_r = pr;
-    post_drive(0, 0, use_regulated, (int)lround(pl), (int)lround(pr));
+    g_last_l = left_power;
+    g_last_r = right_power;
+    post_drive(0, 0, use_regulated, (int)lround(left_power), (int)lround(right_power));
 }
 
+// is the swinger motor running
 int drive_get_aux_motor_state(void) { return g_aux_power != 0; }
 
+// run or stop the swinger motor
 void drive_set_aux_motor(int port, int power) {
     if (port == g_aux_port && power == g_aux_power)
         return;
@@ -188,6 +196,7 @@ void drive_set_aux_motor(int port, int power) {
     pthread_mutex_unlock(&g_cmd.lock);
 }
 
+// ask the motor thread for the battery voltage
 int drive_bt_read_battery(double *volts) {
     ensure_bt_thread_started();
     pthread_mutex_lock(&g_cmd.lock);
@@ -203,18 +212,21 @@ int drive_bt_read_battery(double *volts) {
     return ok;
 }
 
+// set the wheel powers directly
 void drive_raw_turn(int lpower, int rpower) {
     post_drive(0, 0, 0, lpower, rpower);
     g_last_l = lpower;
     g_last_r = rpower;
 }
 
+// stop the wheels
 void drive_raw_stop(int brake) {
     post_drive(1, brake, 0, 0, 0);
     g_last_l = 0;
     g_last_r = 0;
 }
 
+// stop and wait until the brick has it
 void drive_raw_stop_sync(int brake) {
     drive_raw_stop(brake);
     struct timespec deadline;
@@ -229,6 +241,7 @@ void drive_raw_stop_sync(int brake) {
     pthread_mutex_unlock(&g_cmd.lock);
 }
 
+// what we last sent, for the logs
 void drive_get_last_power(double *left, double *right) {
     *left = g_last_l < -999 ? 0 : g_last_l;
     *right = g_last_r < -999 ? 0 : g_last_r;

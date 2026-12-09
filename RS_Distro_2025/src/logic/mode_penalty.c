@@ -3,6 +3,8 @@
 #include "mode_penalty.h"
 #include "ai_config.h"
 #include "fsm.h"
+#include "geometry.h"
+#include <math.h>
 
 static Kick g_kick;
 static int g_ready_frames;
@@ -14,12 +16,15 @@ static SkillStatus run_ready(World *world, Motion *out) {
     return g_ready_frames >= PENALTY_READY_FRAMES ? SKILL_DONE : SKILL_RUNNING;
 }
 
+// start once we see clearly
 static int next_ready(World *world, SkillStatus status, double t) {
     (void)world;
     (void)t;
     if (status != SKILL_DONE)
         return P_READY;
     g_kick.restages = 0;
+    g_kick.stage_fails = 0;
+    g_kick.backing_out = 0;
     kick_plan(&g_kick);
     return P_STAGE;
 }
@@ -30,6 +35,7 @@ static SkillStatus run_stage(World *world, Motion *out) {
     return kick_stage(&g_kick, out);
 }
 
+// in position we align, too slow we back off
 static int next_stage(World *world, SkillStatus status, double t) {
     (void)world;
     if (kick_ball_moved(&g_kick)) {
@@ -40,7 +46,10 @@ static int next_stage(World *world, SkillStatus status, double t) {
         g_kick.aligned_frames = 0;
         return P_ALIGN;
     }
-    return kick_stalled(&g_kick) || t > PENALTY_STAGE_MAX_S ? P_REPOSITION : P_STAGE;
+    if (!kick_stalled(&g_kick) && t <= PENALTY_STAGE_MAX_S)
+        return P_STAGE;
+    g_kick.stage_fails++;
+    return P_REPOSITION;
 }
 
 // turn until aimed
@@ -49,6 +58,7 @@ static SkillStatus run_align(World *world, Motion *out) {
     return kick_align(&g_kick, out);
 }
 
+// aimed we strike, badly off at the deadline we retry
 static int next_align(World *world, SkillStatus status, double t) {
     (void)world;
     if (kick_ball_moved(&g_kick)) {
@@ -60,29 +70,48 @@ static int next_align(World *world, SkillStatus status, double t) {
         return P_STAGE;
     }
     // careful alignment counts, but do not stand there forever
-    return status == SKILL_DONE || t > PENALTY_ALIGN_MAX_S ? P_STRIKE : P_ALIGN;
+    if (status == SKILL_DONE) {
+        kick_start_strike(&g_kick);
+        return P_STRIKE;
+    }
+    if (t <= PENALTY_ALIGN_MAX_S)
+        return P_ALIGN;
+    // out of time and still badly off, back off and line up again rather than miss
+    if (fabs(wrap(g_kick.aim_heading - g_kick.heading)) > PENALTY_ABORT_RAD && g_kick.restages < 3) {
+        g_kick.restages++;
+        return P_REPOSITION;
+    }
+    kick_start_strike(&g_kick);
+    return P_STRIKE;
 }
 
 // hit it once
 static double g_strike_t;
 
+// run up and swing
 static SkillStatus run_strike(World *world, Motion *out) {
     return kick_strike(&g_kick, world->now - g_strike_t, out);
 }
 
+// done once the ball was reached, otherwise retry
 static int next_strike(World *world, SkillStatus status, double t) {
     (void)world;
     (void)t;
-    return status == SKILL_DONE ? P_SHOT_DONE : P_STRIKE;
+    if (status != SKILL_DONE)
+        return P_STRIKE;
+    // never reached it, so the shot has not been taken yet
+    return g_kick.touched || g_kick.kicked ? P_SHOT_DONE : P_REPOSITION;
 }
 
 // back off and retry
 static double g_back_t;
 
+// back away before another try
 static SkillStatus run_reposition(World *world, Motion *out) {
     return kick_back_off(&g_kick, world->now - g_back_t, out);
 }
 
+// plan again from the new spot
 static int next_reposition(World *world, SkillStatus status, double t) {
     (void)world;
     (void)t;
@@ -98,6 +127,7 @@ static SkillStatus run_leave_goal(World *world, Motion *out) {
     return kick_leave_goal(&g_kick, out);
 }
 
+// once out we carry on
 static int next_leave_goal(World *world, SkillStatus status, double t) {
     (void)world;
     (void)t;
@@ -114,6 +144,7 @@ static SkillStatus run_hold(World *world, Motion *out) {
     return SKILL_RUNNING;
 }
 
+// one shot only, stay here
 static int next_done(World *world, SkillStatus status, double t) {
     (void)world;
     (void)status;
@@ -121,6 +152,7 @@ static int next_done(World *world, SkillStatus status, double t) {
     return P_SHOT_DONE;
 }
 
+// carry on when we see ourselves again
 static int next_lost(World *world, SkillStatus status, double t) {
     (void)status;
     (void)t;
@@ -142,11 +174,13 @@ static const StateDef g_penalty_states[] = {
 };
 #define N_PENALTY_STATES (int)(sizeof(g_penalty_states) / sizeof(g_penalty_states[0]))
 
+// forget the last shot
 void mode_penalty_reset(void) {
     kick_init(&g_kick);
     g_ready_frames = 0;
 }
 
+// the kick memory, the adapter needs its swinger
 Kick *mode_penalty_kick(void) { return &g_kick; }
 
 // states that can interrupt any other
@@ -155,11 +189,12 @@ static int preempt(int state) {
         return state;
     if (g_kick.now - g_kick.self_t > 0.3)
         return state == P_STRIKE && g_kick.touched ? P_SHOT_DONE : P_LOST;
-    if (state != P_STRIKE && state != P_LOST && !field_robot_ok(&g_kick.field, g_kick.self, 6.0))
+    if (state != P_STRIKE && state != P_LOST && kick_in_goal_end(&g_kick, 6.0))
         return P_LEAVE_GOAL;
     return state;
 }
 
+// one frame of penalty
 int mode_penalty_fsm_step(World *world, int state, Motion *out) {
     static int last_state = -1;
     kick_sense(&g_kick, world);
@@ -181,6 +216,10 @@ int mode_penalty_fsm_step(World *world, int state, Motion *out) {
     }
     if (now_state != P_LEAVE_GOAL)
         *out = kick_goal_guard(&g_kick, *out);
+    *out = kick_wall_guard(&g_kick, *out, dist(g_kick.self, g_kick.stage_point) < 20.0 ? 0.0 : 0.25,
+                           now_state == P_STRIKE);
+    // the pose model is told the turn we expect, the motors get the corrected spin
     kick_sent(&g_kick, *out);
+    *out = kick_spin_correct(*out);
     return next_id;
 }

@@ -9,6 +9,7 @@
 #include <string.h>
 #include <stdio.h>
 
+// clean start for the defence
 void defend_init(Defend *defend) {
     memset(defend, 0, sizeof *defend);
     defend->gear = 1;
@@ -94,6 +95,7 @@ typedef struct {
     Vec2 to_goal; // unit direction from the ball to our goal
 } DefendView;
 
+// notice a goal against us
 static void count_conceded(Defend *defend, const DefendView *view) {
     const Field *field = view->field;
     int in_ours = view->in->ball_valid && (view->ball.x - view->goal.x) * view->inward < 0.5 &&
@@ -383,6 +385,7 @@ static void steer_round_opponent(const DefendView *view, Vec2 *spot, double *hol
     *hold = 0.0;
 }
 
+// note when the defence changes what it is doing
 static void enter_state(Defend *defend, int state, double now) {
     if (defend->state != state) {
         defend->state = state;

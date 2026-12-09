@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdlib.h>
 
+// 0 at our goal line and 1 at theirs
 static double norm_dist_from_own(const Field *field, Vec2 p) {
     double x_own = field_inner_x(field, 1), x_their = field_inner_x(field, 0);
     double fraction = (p.x - x_own) / (x_their - x_own);
@@ -22,6 +23,7 @@ int zone_raw(const Field *field, Vec2 ball) {
                                     : 0;
 }
 
+// start by searching
 void role_init(RoleState *state) {
     *state = (RoleState){0};
     state->zone = 0;

@@ -36,6 +36,7 @@ void attack_params_default(AttackParams *p) {
                         .rev_run = 26.864};
 }
 
+// clean start for the smooth attack
 void attack_init(Attack *attack) {
     memset(attack, 0, sizeof *attack);
     attack_params_default(&attack->params);
@@ -45,6 +46,7 @@ void attack_init(Attack *attack) {
 }
 
 static double g_bat_scale = 1.0;
+// battery correction for its speed estimates
 void attack_set_plant_scale(double s) {
     if (s > 0.5 && s < 2.0)
         g_bat_scale = s;
@@ -75,6 +77,7 @@ Motion attack_motion_curve(double k, double peak, double turn_max, int forward) 
     return attack_motion_from(forward ? t : -t, k >= 0 ? d : -d);
 }
 
+// is a point on the field with this margin
 static int inside(const Field *field, Vec2 p, double margin) {
     return p.x > field->min.x + field->depth + margin && p.x < field->max.x - field->depth - margin &&
            p.y > field->min.y + margin && p.y < field->max.y - margin;
@@ -85,8 +88,8 @@ static double lane_gap(const AttackIn *in, Vec2 ball, Vec2 to) {
     if (!in->opp_valid)
         return 100.0;
     Vec2 o = {in->opp.x + in->opp_vel.x * 0.25, in->opp.y + in->opp_vel.y * 0.25};
-    double dx = to.x - ball.x, dy = to.y - ball.y, L2 = dx * dx + dy * dy;
-    double t = L2 > 1e-9 ? clamp(((o.x - ball.x) * dx + (o.y - ball.y) * dy) / L2, 0.0, 1.0) : 0.0;
+    double dx = to.x - ball.x, dy = to.y - ball.y, span_sq = dx * dx + dy * dy;
+    double t = span_sq > 1e-9 ? clamp(((o.x - ball.x) * dx + (o.y - ball.y) * dy) / span_sq, 0.0, 1.0) : 0.0;
     return hypot(o.x - ball.x - t * dx, o.y - ball.y - t * dy) - (12.5 + BALL_RADIUS_CM);
 }
 
@@ -167,13 +170,16 @@ typedef struct {
     double ball_running; // how fast the ball is getting away from us
 } AttackView;
 
+// ask for a kick and note when
 static void fire_swinger(Attack *attack, double now) {
     attack->kick = 1;
     attack->last_kick_t = now;
 }
 
+// long enough since the last kick
 static int swinger_ready(const Attack *attack, double now) { return now - attack->last_kick_t > 1.0; }
 
+// work out where the ball and goal are relative to us
 static AttackView look_around(Attack *attack, const AttackIn *in) {
     AttackView view;
     memset(&view, 0, sizeof view);
@@ -659,6 +665,7 @@ static int corner_in_goal(const Field *field, Vec2 p, double heading, double mar
     return 0;
 }
 
+// roll a move forward and see if a corner would enter a goal
 static int goal_roll(const Field *field, Vec2 p, double a, double v_now, Motion motion, double margin) {
     double v = v_now * motion.v > 0 && fabs(v_now) > fabs(motion.v) ? v_now : motion.v;
     double horizon = PLAN_CMD_DELAY_S + fabs(v) / 250.0 + 0.05;
@@ -682,12 +689,14 @@ Motion attack_goal_guard(const Field *field, Vec2 self, double heading, double v
     if (!hit)
         return motion;
 
-    for (double sc = 0.5; sc > 0.15; sc *= 0.7) {
-        Motion slow = {motion.v * sc, motion.w * sc};
+    // try the same move slower
+    for (double scale = 0.5; scale > 0.15; scale *= 0.7) {
+        Motion slow = {motion.v * scale, motion.w * scale};
         if (!goal_roll(field, self, heading, fmin(fabs(v_now), fabs(slow.v) + 6.0) * (v_now < 0 ? -1 : 1),
                        slow, 2.0))
             return slow;
     }
+    // then just the turn
     Motion turn_only = {0, motion.w};
     if (fabs(motion.w) > 0.3 && !goal_roll(field, self, heading, 0.0, turn_only, 0.5))
         return turn_only;
@@ -704,6 +713,7 @@ Motion attack_goal_guard(const Field *field, Vec2 self, double heading, double v
     return (Motion){0, 0};
 }
 
+// decide the move and guard the goals
 Motion attack_control(Attack *attack, const AttackIn *in) {
     return attack_goal_guard(&in->field, in->self, in->heading, in->v, attack_decide(attack, in));
 }

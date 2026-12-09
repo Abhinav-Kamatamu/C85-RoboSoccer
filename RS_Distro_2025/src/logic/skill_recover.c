@@ -80,6 +80,7 @@ static int wait_for_opponent(SoccerFrame *frame) {
     return now <= soccer->fallback_force_until ? 0 : opp_at_ball;
 }
 
+// move the fallback to its next step
 static void fallback_next(SoccerFrame *frame, int phase) {
     frame->soccer->fallback_phase = phase;
     frame->soccer->fallback_t = frame->now;
@@ -102,21 +103,23 @@ static void fallback_get_beside(SoccerFrame *frame) {
     beside.x = clamp(beside.x, field->min.x + field->depth + 14, field->max.x - field->depth - 14);
     beside.y = clamp(beside.y, field->min.y + 14, field->max.y - 14);
 
+    // path there without hitting the ball or them
     PlanCircle obstacles[2];
     int n_obstacles = 0;
     obstacles[n_obstacles++] = (PlanCircle){ball, BALL_RADIUS_CM + BOT_RADIUS_CM + 3.0};
     if (world->opp.valid)
         obstacles[n_obstacles++] = (PlanCircle){world->opp.pos, OPP_RADIUS_CM + BOT_RADIUS_CM + 3.0};
-    Vec2 wp[PLAN_MAX_WP];
+    Vec2 waypoints[PLAN_MAX_WP];
     double path_len;
-    int n_wp = plan_path(field, self, beside, obstacles, n_obstacles, 12.0, wp, PLAN_MAX_WP, &path_len);
-    Vec2 target = n_wp > 0 ? wp[0] : beside;
-    int is_last = (n_wp <= 1), arrived, gear = soccer->gear;
+    int n_waypoints =
+        plan_path(field, self, beside, obstacles, n_obstacles, 12.0, waypoints, PLAN_MAX_WP, &path_len);
+    Vec2 target = n_waypoints > 0 ? waypoints[0] : beside;
+    int is_last = (n_waypoints <= 1), arrived, gear = soccer->gear;
     frame->motion =
         steer_to_point(self, frame->heading, target, &gear, 0, CTRL_V_TRANSIT, is_last ? 7.0 : 3.0, &arrived);
     soccer->gear = gear;
     frame->info.target = target;
-    if ((arrived && is_last) || frame->now - soccer->fallback_t > 6.0 || n_wp == 0)
+    if ((arrived && is_last) || frame->now - soccer->fallback_t > 6.0 || n_waypoints == 0)
         fallback_next(frame, 1);
 }
 
@@ -203,6 +206,7 @@ int kickoff_active(SoccerFrame *frame) {
 
     const double mid_x = 0.5 * (field.min.x + field.max.x);
 
+    // only right after a start with the ball in the middle
     if (settings()->kickoff && !soccer->no_kickoff && soccer->kick_arm_t > 0) {
         if (now - soccer->kick_arm_t > 0.6)
             soccer->kick_arm_t = 0;
@@ -213,6 +217,7 @@ int kickoff_active(SoccerFrame *frame) {
             soccer->kick_arm_t = 0;
         }
     }
+    // stop charging once the ball is reached or moved
     if (soccer->charge_t0 > 0 &&
         (now - soccer->charge_t0 > 2.5 || dist(ball, soccer->charge_ball) > 6.0 || dist(self, ball) < 24.0 ||
          (world->opp.valid && dist(self, world->opp.pos) < OPP_CONTACT_CM)))

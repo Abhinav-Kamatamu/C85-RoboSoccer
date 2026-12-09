@@ -11,20 +11,25 @@ Vec2 vec2_add(Vec2 a, Vec2 b) {
     return r;
 }
 
+// a minus b
 Vec2 vec2_sub(Vec2 a, Vec2 b) {
     Vec2 r = {a.x - b.x, a.y - b.y};
     return r;
 }
 
+// stretch a vector
 Vec2 vec2_scale(Vec2 a, double s) {
     Vec2 r = {a.x * s, a.y * s};
     return r;
 }
 
+// dot product
 double vec2_dot(Vec2 a, Vec2 b) { return a.x * b.x + a.y * b.y; }
 
+// length of a vector
 double vec2_len(Vec2 a) { return sqrt(vec2_dot(a, a)); }
 
+// same direction with length one
 Vec2 vec2_normalize(Vec2 a) {
     double l = vec2_len(a);
     if (l < 1e-9) {
@@ -99,11 +104,13 @@ Field field_from_world(const World *world) {
     return field;
 }
 
+// x of the goal line at either end
 double field_inner_x(const Field *field, int ours) {
     int low = ours ? field->own_at_low_x : !field->own_at_low_x;
     return low ? field->min.x + field->depth : field->max.x - field->depth;
 }
 
+// middle of either goal mouth
 Vec2 field_goal_mouth_centre(const Field *field, int ours) {
     return (Vec2){field_inner_x(field, ours), field->mid_y};
 }
@@ -114,6 +121,7 @@ int field_robot_ok(const Field *field, Vec2 p, double margin) {
            p.y >= field->min.y + margin && p.y <= field->max.y - margin;
 }
 
+// is a ball of this size inside the field
 int field_ball_in_play(const Field *field, Vec2 p, double r) {
     return p.x >= field->min.x + field->depth + r && p.x <= field->max.x - field->depth - r &&
            p.y >= field->min.y + r && p.y <= field->max.y - r;

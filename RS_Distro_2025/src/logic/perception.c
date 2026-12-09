@@ -12,6 +12,7 @@
 extern const char *log_dir_get(void);
 
 static double g_last_cmd_v = 0;
+// remember which way we asked to drive, used to settle our heading
 void perception_set_last_cmd_v(double v) { g_last_cmd_v = v; }
 
 // only trust driving direction once we have been going the same way for a while
@@ -102,6 +103,7 @@ void perception_force_self_heading(Vec2 heading) {
     }
 }
 
+// turn the blobs into positions in cm
 void world_from_ai(struct RoboAI *ai, int sx, int sy, double now, World *out) {
     static int self_lost = 0, opp_lost = 0, ball_lost = 0;
     static double self_last_seen = -1, opp_last_seen = -1, ball_last_seen = -1;
@@ -175,6 +177,7 @@ void world_from_ai(struct RoboAI *ai, int sx, int sy, double now, World *out) {
     }
 }
 
+// write one blob into the log
 static void fprint_blob(FILE *f, const char *tag, struct blob *b) {
     if (b) {
         fprintf(f,
@@ -190,6 +193,7 @@ static void fprint_blob(FILE *f, const char *tag, struct blob *b) {
 // one line per frame so we can replay a game afterwards
 void world_log_frame(struct RoboAI *ai, int own_col, int ai_mode, int state, const World *world,
                      Motion motion, Vec2 staging, Vec2 aim) {
+    // one file per run, opened on the first frame
     static FILE *f = NULL;
     static int opened = 0;
     if (!opened) {
@@ -210,6 +214,7 @@ void world_log_frame(struct RoboAI *ai, int own_col, int ai_mode, int state, con
     if (!f)
         return;
 
+    // then one line with everything we saw and sent
     double sent_l, sent_r;
     drive_get_last_power(&sent_l, &sent_r);
 

@@ -16,6 +16,7 @@
 // the frame the current state is working on
 static SoccerFrame *g_frame;
 
+// clean start for a match
 void soccer_init(Soccer *soccer) {
     memset(soccer, 0, sizeof *soccer);
     role_init(&soccer->role);
@@ -189,6 +190,7 @@ static SkillStatus run_kickoff(World *world, Motion *out) {
     return frame_motion(out);
 }
 
+// drive behind the ball
 static SkillStatus run_attack_stage(World *world, Motion *out) {
     (void)world;
     SkillStatus status = skill_shot_stage(g_frame);
@@ -196,12 +198,14 @@ static SkillStatus run_attack_stage(World *world, Motion *out) {
     return status;
 }
 
+// curve straight in and carry it
 static SkillStatus run_attack_run(World *world, Motion *out) {
     (void)world;
     attack_frame(g_frame);
     return frame_motion(out);
 }
 
+// turn to face the shot
 static SkillStatus run_attack_align(World *world, Motion *out) {
     (void)world;
     SkillStatus status = skill_shot_align(g_frame);
@@ -209,6 +213,7 @@ static SkillStatus run_attack_align(World *world, Motion *out) {
     return status;
 }
 
+// push or swing
 static SkillStatus run_attack_strike(World *world, Motion *out) {
     (void)world;
     SkillStatus status = skill_shot_strike(g_frame);
@@ -216,6 +221,7 @@ static SkillStatus run_attack_strike(World *world, Motion *out) {
     return status;
 }
 
+// brief pause after a shot
 static SkillStatus run_follow_through(World *world, Motion *out) {
     (void)world;
     SkillStatus status = skill_follow_through(g_frame);
@@ -223,18 +229,21 @@ static SkillStatus run_follow_through(World *world, Motion *out) {
     return status;
 }
 
+// no plan so nudge the ball loose
 static SkillStatus run_recover(World *world, Motion *out) {
     (void)world;
     skill_no_plan(g_frame);
     return frame_motion(out);
 }
 
+// get out of a goal area
 static SkillStatus run_leave_goal(World *world, Motion *out) {
     (void)world;
     skill_leave_goal(g_frame);
     return frame_motion(out);
 }
 
+// back away from a stall
 static SkillStatus run_unstick(World *world, Motion *out) {
     (void)world;
     skill_unstick(g_frame);
@@ -247,24 +256,28 @@ static SkillStatus run_defend(World *world, Motion *out) {
     return frame_motion(out);
 }
 
+// wait between the ball and our goal
 static SkillStatus run_hold_block(World *world, Motion *out) {
     (void)world;
     skill_hold_block(g_frame);
     return frame_motion(out);
 }
 
+// look where the ball should be
 static SkillStatus run_search(World *world, Motion *out) {
     (void)world;
     skill_search(g_frame);
     return frame_motion(out);
 }
 
+// creep while we cannot see ourselves
 static SkillStatus run_lost(World *world, Motion *out) {
     (void)world;
     skill_creep_back(g_frame);
     return frame_motion(out);
 }
 
+// set up the strike phase
 static void start_strike(SoccerFrame *frame, int gear) {
     Soccer *soccer = frame->soccer;
     soccer->phase = PHASE_STRIKE;
@@ -309,6 +322,7 @@ static int next_after_align(World *world, SkillStatus status, double t) {
     return S_ATTACK_ALIGN;
 }
 
+// once the strike is over we follow through
 static int next_after_strike(World *world, SkillStatus status, double t) {
     (void)world;
     (void)t;
@@ -337,6 +351,7 @@ static int next_reselect(World *world, SkillStatus status, double t) {
     return g_frame->info.state;
 }
 
+// nothing to do yet
 static SkillStatus run_ready(World *world, Motion *out) {
     (void)world;
     return frame_motion(out);

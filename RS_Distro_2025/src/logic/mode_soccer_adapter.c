@@ -46,6 +46,7 @@ void mode_adapter_boost_if_stuck(const World *world, Motion motion) {
     drive_set_min_power(world->now < boost_until ? STUCK_BOOST_POWER : 0.0);
 }
 
+// camera in, motors out for soccer
 void mode_soccer_step(struct RoboAI *ai, struct blob *blobs) {
     static Soccer soccer;
     static int inited = 0;

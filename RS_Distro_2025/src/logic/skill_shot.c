@@ -15,12 +15,13 @@ static int curve_samples(const PlanIn *plan_in, Vec2 from, Vec2 from_tangent, Ve
     double ball_clear = BALL_RADIUS_CM + BOT_RADIUS_CM + 3.0, opp_clear = OPP_RADIUS_CM + BOT_RADIUS_CM + 3.0;
     for (int q = 1; q <= CTRL_CURVE_SAMPLES; q++) {
         // hermite spline
-        double t = (double)q / CTRL_CURVE_SAMPLES, t2 = t * t, t3 = t2 * t;
-        double h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + t, h01 = -2 * t3 + 3 * t2, h11 = t3 - t2;
-        Vec2 at = {h00 * from.x + h10 * tangent_len * from_tangent.x + h01 * to.x +
-                       h11 * tangent_len * to_tangent.x,
-                   h00 * from.y + h10 * tangent_len * from_tangent.y + h01 * to.y +
-                       h11 * tangent_len * to_tangent.y};
+        double t = (double)q / CTRL_CURVE_SAMPLES, t_squared = t * t, t_cubed = t_squared * t;
+        double weight_from = 2 * t_cubed - 3 * t_squared + 1, weight_from_dir = t_cubed - 2 * t_squared + t,
+               weight_to = -2 * t_cubed + 3 * t_squared, weight_to_dir = t_cubed - t_squared;
+        Vec2 at = {weight_from * from.x + weight_from_dir * tangent_len * from_tangent.x + weight_to * to.x +
+                       weight_to_dir * tangent_len * to_tangent.x,
+                   weight_from * from.y + weight_from_dir * tangent_len * from_tangent.y + weight_to * to.y +
+                       weight_to_dir * tangent_len * to_tangent.y};
         if (hypot(at.x - plan_in->ball_pos.x, at.y - plan_in->ball_pos.y) < ball_clear ||
             !field_robot_ok(&plan_in->field, at, 9.0) ||
             (plan_in->opp_valid && hypot(at.x - plan_in->opp_pos.x, at.y - plan_in->opp_pos.y) < opp_clear))
@@ -152,6 +153,7 @@ void new_plan(Soccer *soccer, const PlanIn *plan_in, Plan plan, int ok, double n
         kept_align = soccer->align_ok, kept_contact = soccer->in_contact;
     double kept_phase_t = soccer->phase_t;
 
+    // take the new plan and start from the first waypoint
     soccer->plan_opp = plan_in->opp_pos;
     soccer->plan_opp_valid = plan_in->opp_valid;
     soccer->have_plan = ok;
@@ -171,6 +173,7 @@ void new_plan(Soccer *soccer, const PlanIn *plan_in, Plan plan, int ok, double n
         soccer->trap_tries = 0;
         soccer->trap_try_ball = plan_in->ball_pos;
     }
+    // nearly the same plan, carry on where we were
     if (soft) {
         soccer->phase = kept_phase;
         soccer->phase_t = kept_phase_t;
@@ -268,13 +271,14 @@ static SkillStatus stage_follow_curve(SoccerFrame *frame) {
     const Plan *plan = &soccer->plan;
     double heading = frame->heading;
     Vec2 self = frame->self, ball = frame->ball;
-    double rem = 0;
+    double remaining = 0;
     double look_ahead = clamp(CTRL_CURVE_LOOK_MIN_CM + 0.4 * fabs(soccer->last_motion.v),
                               CTRL_CURVE_LOOK_MIN_CM, CTRL_CURVE_LOOK_MAX_CM);
-    Vec2 carrot = path_carrot(soccer, self, look_ahead, &rem);
+    // aim at a point a bit further along the path
+    Vec2 carrot = path_carrot(soccer, self, look_ahead, &remaining);
     frame->info.target = carrot;
-    soccer->path_rem = rem;
-    if (!(rem - soccer->path_ext < CTRL_CURVE_ARRIVE_CM)) {
+    soccer->path_rem = remaining;
+    if (!(remaining - soccer->path_ext < CTRL_CURVE_ARRIVE_CM)) {
         frame->motion = steer_curve_gear(soccer, self, heading, carrot, CTRL_V_CURVE, CTRL_CURVE_PIVOT_RAD);
         return SKILL_RUNNING;
     }
@@ -288,6 +292,7 @@ static SkillStatus stage_follow_curve(SoccerFrame *frame) {
         }
         return SKILL_RUNNING;
     }
+    // at the end, strike if lined up well enough
     Vec2 shot_dir = plan->push_dir;
     double lateral = fabs((self.x - ball.x) * shot_dir.y - (self.y - ball.y) * shot_dir.x);
     double heading_err = fabs(wrap(plan->approach_heading - heading));

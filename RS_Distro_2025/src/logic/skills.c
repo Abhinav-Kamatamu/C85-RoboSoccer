@@ -52,6 +52,7 @@ Motion steer_to_point(Vec2 pos, double heading, Vec2 target, int *gear_state, in
     return motion;
 }
 
+// how far off our nose the swinger sends the ball
 static double hit_offset_deg(Soccer *soccer) {
     if (!soccer->hit_offset_set) {
         soccer->hit_offset_deg = HIT_OFFSET_DEG;
@@ -62,7 +63,7 @@ static double hit_offset_deg(Soccer *soccer) {
 
 // where the ball will leave if we kick now, from the last few headings
 int hit_direction(Soccer *soccer, double now, double *out) {
-    double ref = 0, sx = 0, sy = 0, sxx = 0, sxy = 0, newest = -1e18;
+    double ref = 0, sum_x = 0, sum_y = 0, sum_xx = 0, sum_xy = 0, newest = -1e18;
     int n = 0;
     for (int i = 0; i < HIT_HIST; i++)
         if (soccer->heading_hist_t[i] > newest) {
@@ -75,24 +76,26 @@ int hit_direction(Soccer *soccer, double now, double *out) {
         if (soccer->heading_hist_t[i] <= 0 || x < -HIT_FIT_S || x > 0.001)
             continue;
         double y = wrap(soccer->heading_hist[i] - ref);
-        sx += x;
-        sy += y;
-        sxx += x * x;
-        sxy += x * y;
+        sum_x += x;
+        sum_y += y;
+        sum_xx += x * x;
+        sum_xy += x * y;
         n++;
     }
     if (n < 4)
         return 0;
-    double den = n * sxx - sx * sx, slope = den > 1e-9 ? (n * sxy - sx * sy) / den : 0.0,
-           at_now = ref + (sy - slope * sx) / n;
-    double w_sum = 0;
-    int wn = 0;
+    double spread = n * sum_xx - sum_x * sum_x,
+           slope = spread > 1e-9 ? (n * sum_xy - sum_x * sum_y) / spread : 0.0,
+           at_now = ref + (sum_y - slope * sum_x) / n;
+    double turn_sum = 0;
+    int turn_count = 0;
     for (int i = 0; i < HIT_HIST; i++)
         if (soccer->turn_hist_t[i] > 0 && now - soccer->turn_hist_t[i] <= 0.25) {
-            w_sum += soccer->turn_hist[i];
-            wn++;
+            turn_sum += soccer->turn_hist[i];
+            turn_count++;
         }
-    *out = wrap(at_now + HIT_LEAD_S * (wn ? w_sum / wn : 0.0) + hit_offset_deg(soccer) * M_PI / 180.0);
+    *out = wrap(at_now + HIT_LEAD_S * (turn_count ? turn_sum / turn_count : 0.0) +
+                hit_offset_deg(soccer) * M_PI / 180.0);
     return 1;
 }
 
@@ -143,11 +146,12 @@ void swing_fire(Soccer *soccer, double now, int bank) {
 // a point a bit further along the path to aim at
 Vec2 path_carrot(Soccer *soccer, Vec2 pos, double look_ahead, double *remaining) {
     int n = soccer->n_path;
+    // skip segments we have already passed
     for (;;) {
         Vec2 a = soccer->path[soccer->path_seg], c = soccer->path[soccer->path_seg + 1];
-        Vec2 ac = {c.x - a.x, c.y - a.y};
-        double len_sq = ac.x * ac.x + ac.y * ac.y;
-        double t = len_sq > 1e-9 ? ((pos.x - a.x) * ac.x + (pos.y - a.y) * ac.y) / len_sq : 1.0;
+        Vec2 segment = {c.x - a.x, c.y - a.y};
+        double len_sq = segment.x * segment.x + segment.y * segment.y;
+        double t = len_sq > 1e-9 ? ((pos.x - a.x) * segment.x + (pos.y - a.y) * segment.y) / len_sq : 1.0;
         if (t >= 1.0 && soccer->path_seg < n - 2) {
             soccer->path_seg++;
             continue;
@@ -157,7 +161,7 @@ Vec2 path_carrot(Soccer *soccer, Vec2 pos, double look_ahead, double *remaining)
         if (t > 1)
             t = 1;
 
-        Vec2 proj = {a.x + t * ac.x, a.y + t * ac.y};
+        Vec2 proj = {a.x + t * segment.x, a.y + t * segment.y};
         double rem = hypot(c.x - proj.x, c.y - proj.y);
         for (int k = soccer->path_seg + 1; k < n - 1; k++)
             rem +=
@@ -165,16 +169,17 @@ Vec2 path_carrot(Soccer *soccer, Vec2 pos, double look_ahead, double *remaining)
         if (remaining)
             *remaining = rem;
 
+        // walk forward along the path from our closest point
         double left = look_ahead;
-        Vec2 cur = proj;
+        Vec2 at = proj;
         for (int k = soccer->path_seg + 1; k < n; k++) {
-            double seg_len = hypot(soccer->path[k].x - cur.x, soccer->path[k].y - cur.y);
+            double seg_len = hypot(soccer->path[k].x - at.x, soccer->path[k].y - at.y);
             if (seg_len >= left && seg_len > 1e-9) {
-                return (Vec2){cur.x + (soccer->path[k].x - cur.x) * left / seg_len,
-                              cur.y + (soccer->path[k].y - cur.y) * left / seg_len};
+                return (Vec2){at.x + (soccer->path[k].x - at.x) * left / seg_len,
+                              at.y + (soccer->path[k].y - at.y) * left / seg_len};
             }
             left -= seg_len;
-            cur = soccer->path[k];
+            at = soccer->path[k];
         }
         return soccer->path[n - 1];
     }
@@ -217,6 +222,7 @@ static Motion steer_stanley(Soccer *soccer, Vec2 pos, double heading, double v_m
     double t = ((pos.x - a.x) * (c.x - a.x) + (pos.y - a.y) * (c.y - a.y)) / (seg_len * seg_len);
     t = t < 0 ? 0 : (t > 1 ? 1 : t);
 
+    // blend toward the next segment and note how sharply it bends
     double tangent = seg_angle, curvature = 0.0;
     if (seg + 2 < n) {
         Vec2 d = soccer->path[seg + 2];
@@ -230,6 +236,7 @@ static Motion steer_stanley(Soccer *soccer, Vec2 pos, double heading, double v_m
 
     Vec2 proj = {a.x + t * (c.x - a.x), a.y + t * (c.y - a.y)};
 
+    // steer back onto the line while following its direction
     double cross_track = -(pos.x - proj.x) * sin(seg_angle) + (pos.y - proj.y) * cos(seg_angle);
     const double k_cross = 5.0;
     double v_ref = fmax(12.0, v_max);
@@ -283,6 +290,7 @@ Motion steer_curve_gear(Soccer *soccer, Vec2 pos, double heading, Vec2 carrot, d
 
     double bearing = atan2(carrot.y - pos.y, carrot.x - pos.x);
     double err_fwd = wrap(bearing - heading), err_rev = wrap(bearing + M_PI - heading);
+    // only change direction when the other way is clearly better
     if (soccer->plan.kind == PLAN_WALL_TRAP)
         soccer->gear = 1;
     else if (soccer->gear >= 0 && fabs(err_rev) < fabs(err_fwd) - 0.35)
@@ -317,6 +325,7 @@ static double footprint_dist(double fwd, double left) {
     return d;
 }
 
+// gap between our body and the ball
 static double body_ball_dist(Vec2 p, double heading, Vec2 ball) {
     double dx = ball.x - p.x, dy = ball.y - p.y;
     return footprint_dist(dx * cos(heading) + dy * sin(heading), -dx * sin(heading) + dy * cos(heading));
@@ -372,11 +381,12 @@ Motion go_around(Soccer *soccer, const Field *field, const World *world, Vec2 se
     if (world->opp.valid)
         obstacles[n_obstacles++] = (PlanCircle){world->opp.pos, OPP_RADIUS_CM + BOT_RADIUS_CM + 3.0};
 
-    Vec2 wp[PLAN_MAX_WP];
+    Vec2 waypoints[PLAN_MAX_WP];
     double path_len;
-    int n_wp = plan_path(field, self, target, obstacles, n_obstacles, 12.0, wp, PLAN_MAX_WP, &path_len);
-    Vec2 next = n_wp > 0 ? wp[0] : target;
-    int is_last = (n_wp <= 1);
+    int n_waypoints =
+        plan_path(field, self, target, obstacles, n_obstacles, 12.0, waypoints, PLAN_MAX_WP, &path_len);
+    Vec2 next = n_waypoints > 0 ? waypoints[0] : target;
+    int is_last = (n_waypoints <= 1);
     if (dbg_target)
         *dbg_target = next;
 

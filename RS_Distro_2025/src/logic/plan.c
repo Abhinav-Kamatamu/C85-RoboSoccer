@@ -15,14 +15,18 @@
 // walls soak up speed so the ball leaves flatter than it came in
 static double bank_e(void) { return BANK_E_NORMAL / BANK_E_TANGENT; }
 
-static double bank_speed_ratio2(double vn) {
-    return BANK_E_TANGENT * BANK_E_TANGENT * (1.0 - vn * vn) + BANK_E_NORMAL * BANK_E_NORMAL * vn * vn;
+// speed kept squared after bouncing off a wall
+static double bank_speed_ratio2(double into_wall) {
+    return BANK_E_TANGENT * BANK_E_TANGENT * (1.0 - into_wall * into_wall) +
+           BANK_E_NORMAL * BANK_E_NORMAL * into_wall * into_wall;
 }
 
+// half of the part of the goal that counts
 static double score_half_width(const Field *field) {
     const double width = GOAL_SCORE_WIDTH_CM;
     return fmin(field->goal_half_width, 0.5 * width);
 }
+// squash any number into 0 to 1
 static double sigmoid(double x) { return 1.0 / (1.0 + exp(-x)); }
 
 // speed left after rolling a distance
@@ -35,6 +39,7 @@ static double roll_speed_after(double v, double d) {
     return v;
 }
 
+// how far a ball rolls from this speed
 static double roll_range(double v) {
     double x = 0;
     for (; v > 2.0 && x < 600.0; x += 1.0)
@@ -42,6 +47,7 @@ static double roll_range(double v) {
     return x;
 }
 
+// how far along a segment the closest point to p is
 static double seg_t(Vec2 a, Vec2 b, Vec2 p) {
     Vec2 ab = {b.x - a.x, b.y - a.y};
     double len_sq = ab.x * ab.x + ab.y * ab.y;
@@ -51,12 +57,14 @@ static double seg_t(Vec2 a, Vec2 b, Vec2 p) {
     return t < 0 ? 0 : (t > 1 ? 1 : t);
 }
 
+// distance from a point to a segment
 static double seg_dist(Vec2 a, Vec2 b, Vec2 p) {
     double t = seg_t(a, b, p);
     Vec2 closest = {a.x + t * (b.x - a.x), a.y + t * (b.y - a.y)};
     return dist(closest, p);
 }
 
+// fill in the planner inputs from what we see
 PlanIn plan_defaults(const World *world) {
     PlanIn in;
     memset(&in, 0, sizeof in);
@@ -74,76 +82,77 @@ PlanIn plan_defaults(const World *world) {
     return in;
 }
 
-static int seg_free(Vec2 a, Vec2 b, const PlanCircle *obs, int nobs) {
-    for (int i = 0; i < nobs; i++) {
-        double start_dist = dist(a, obs[i].c);
-        if (start_dist < obs[i].r - 1e-6) {
-            Vec2 dir = {b.x - a.x, b.y - a.y}, from_centre = {a.x - obs[i].c.x, a.y - obs[i].c.y};
+// does this straight leg miss every circle
+static int seg_free(Vec2 a, Vec2 b, const PlanCircle *obstacles, int n_obstacles) {
+    for (int i = 0; i < n_obstacles; i++) {
+        double start_dist = dist(a, obstacles[i].c);
+        if (start_dist < obstacles[i].r - 1e-6) {
+            Vec2 dir = {b.x - a.x, b.y - a.y}, from_centre = {a.x - obstacles[i].c.x, a.y - obstacles[i].c.y};
             if (dir.x * from_centre.x + dir.y * from_centre.y < 0)
                 return 0;
-            if (seg_dist(a, b, obs[i].c) < start_dist - 1e-6)
+            if (seg_dist(a, b, obstacles[i].c) < start_dist - 1e-6)
                 return 0;
             continue;
         }
-        if (seg_dist(a, b, obs[i].c) < obs[i].r - 1e-6)
+        if (seg_dist(a, b, obstacles[i].c) < obstacles[i].r - 1e-6)
             return 0;
     }
     return 1;
 }
 
 // shortest path round the circles in the way
-int plan_path(const Field *field, Vec2 from, Vec2 to, const PlanCircle *obs, int nobs, double wall_margin,
-              Vec2 *wp, int max_wp, double *len) {
+int plan_path(const Field *field, Vec2 from, Vec2 to, const PlanCircle *obstacles, int n_obstacles,
+              double wall_margin, Vec2 *waypoints, int max_waypoints, double *len) {
     Vec2 node[MAX_NODES];
-    int n = 0, usable[MAX_NODES];
-    node[n++] = from;
-    node[n++] = to;
+    int n_nodes = 0, usable[MAX_NODES];
+    node[n_nodes++] = from;
+    node[n_nodes++] = to;
     // eight points around each circle to go round it
-    for (int i = 0; i < nobs && n + 8 <= MAX_NODES; i++) {
+    for (int i = 0; i < n_obstacles && n_nodes + 8 <= MAX_NODES; i++) {
         for (int k = 0; k < 8; k++) {
-            double angle = k * M_PI / 4 + 0.19, r = obs[i].r * 1.08 + 1.0;
-            node[n++] = (Vec2){obs[i].c.x + r * cos(angle), obs[i].c.y + r * sin(angle)};
+            double angle = k * M_PI / 4 + 0.19, r = obstacles[i].r * 1.08 + 1.0;
+            node[n_nodes++] = (Vec2){obstacles[i].c.x + r * cos(angle), obstacles[i].c.y + r * sin(angle)};
         }
     }
-    for (int i = 0; i < n; i++)
+    for (int i = 0; i < n_nodes; i++)
         usable[i] = (i < 2) || field_robot_ok(field, node[i], wall_margin);
 
     if (!field_robot_ok(field, to, wall_margin))
         return 0;
-    for (int i = 0; i < nobs; i++) {
-        if (dist(to, obs[i].c) < obs[i].r - 1e-6)
+    for (int i = 0; i < n_obstacles; i++) {
+        if (dist(to, obstacles[i].c) < obstacles[i].r - 1e-6)
             return 0;
     }
 
     // dijkstra over the points
     double best[MAX_NODES];
     int prev[MAX_NODES], done[MAX_NODES];
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < n_nodes; i++) {
         best[i] = INF;
         prev[i] = -1;
         done[i] = 0;
     }
     best[0] = 0;
-    for (int iter = 0; iter < n; iter++) {
-        int u = -1;
-        for (int i = 0; i < n; i++) {
-            if (!done[i] && usable[i] && (u < 0 || best[i] < best[u]))
-                u = i;
+    for (int iter = 0; iter < n_nodes; iter++) {
+        int nearest = -1;
+        for (int i = 0; i < n_nodes; i++) {
+            if (!done[i] && usable[i] && (nearest < 0 || best[i] < best[nearest]))
+                nearest = i;
         }
-        if (u < 0 || best[u] >= INF)
+        if (nearest < 0 || best[nearest] >= INF)
             break;
-        done[u] = 1;
-        if (u == 1)
+        done[nearest] = 1;
+        if (nearest == 1)
             break;
-        for (int v = 0; v < n; v++) {
-            if (done[v] || !usable[v] || v == u)
+        for (int next = 0; next < n_nodes; next++) {
+            if (done[next] || !usable[next] || next == nearest)
                 continue;
-            if (!seg_free(node[u], node[v], obs, nobs))
+            if (!seg_free(node[nearest], node[next], obstacles, n_obstacles))
                 continue;
-            double candidate = best[u] + dist(node[u], node[v]);
-            if (candidate < best[v]) {
-                best[v] = candidate;
-                prev[v] = u;
+            double candidate = best[nearest] + dist(node[nearest], node[next]);
+            if (candidate < best[next]) {
+                best[next] = candidate;
+                prev[next] = nearest;
             }
         }
     }
@@ -153,27 +162,27 @@ int plan_path(const Field *field, Vec2 from, Vec2 to, const PlanCircle *obs, int
     // walk back from the goal to get the waypoints in order
     Vec2 reversed[MAX_NODES];
     int m = 0;
-    for (int v = 1; v != 0 && m < MAX_NODES; v = prev[v])
-        reversed[m++] = node[v];
-    if (m > max_wp)
+    for (int next = 1; next != 0 && m < MAX_NODES; next = prev[next])
+        reversed[m++] = node[next];
+    if (m > max_waypoints)
         return 0;
     for (int i = 0; i < m; i++)
-        wp[i] = reversed[m - 1 - i];
+        waypoints[i] = reversed[m - 1 - i];
     if (len)
         *len = best[1];
     return m;
 }
 
 // rough time to drive a path
-double plan_time(Vec2 pos, double heading, const Vec2 *wp, int nwp, double final_heading, double v,
-                 double w) {
+double plan_time(Vec2 pos, double heading, const Vec2 *waypoints, int n_waypoints, double final_heading,
+                 double v, double w) {
     double t = 0, facing = heading;
     Vec2 p = pos;
-    for (int i = 0; i < nwp; i++) {
-        double leg = dist(p, wp[i]);
+    for (int i = 0; i < n_waypoints; i++) {
+        double leg = dist(p, waypoints[i]);
         if (leg < 1e-6)
             continue;
-        double bearing = atan2(wp[i].y - p.y, wp[i].x - p.x);
+        double bearing = atan2(waypoints[i].y - p.y, waypoints[i].x - p.x);
         double turn_fwd = fabs(wrap(bearing - facing)), turn_rev = fabs(wrap(bearing + M_PI - facing));
 
         double cost_fwd = turn_fwd / w + leg / v, cost_rev = (turn_rev / w) * 1.0 + 1.2 * leg / v;
@@ -184,7 +193,7 @@ double plan_time(Vec2 pos, double heading, const Vec2 *wp, int nwp, double final
             t += cost_rev;
             facing = wrap(bearing + M_PI);
         }
-        p = wp[i];
+        p = waypoints[i];
     }
     t += fabs(wrap(final_heading - facing)) / w;
     return t;
@@ -273,16 +282,16 @@ static double launch_speed(const Candidate *shot, double run_up) {
 }
 
 // closest our path comes to them
-static double path_clearance(const PlanIn *in, const Vec2 *wp, int nwp) {
+static double path_clearance(const PlanIn *in, const Vec2 *waypoints, int n_waypoints) {
     double clearance = 1e9;
     if (!in->opp_valid)
         return clearance;
     Vec2 p = in->self_pos;
-    for (int i = 0; i < nwp; i++) {
-        double d = seg_dist(p, wp[i], in->opp_pos) - (OPP_RADIUS_CM + BOT_RADIUS_CM);
+    for (int i = 0; i < n_waypoints; i++) {
+        double d = seg_dist(p, waypoints[i], in->opp_pos) - (OPP_RADIUS_CM + BOT_RADIUS_CM);
         if (d < clearance)
             clearance = d;
-        p = wp[i];
+        p = waypoints[i];
     }
     return clearance;
 }
@@ -299,8 +308,8 @@ static double accuracy_cost(const PlanIn *in, const Candidate *shot, double laun
     double bank_extra_sigma = 0;
     if (banked) {
         double len1 = dist(segs[0].a, segs[0].b), len2 = dist(segs[1].a, segs[1].b);
-        double vn = len1 > 1e-6 ? fabs(segs[0].b.y - segs[0].a.y) / len1 : 0.0;
-        total_len = len1 + len2 / fmax(bank_speed_ratio2(vn), 0.05);
+        double into_wall = len1 > 1e-6 ? fabs(segs[0].b.y - segs[0].a.y) / len1 : 0.0;
+        total_len = len1 + len2 / fmax(bank_speed_ratio2(into_wall), 0.05);
         bank_extra_sigma = 0.08 * len2;
     }
 
@@ -318,9 +327,9 @@ static double accuracy_cost(const PlanIn *in, const Candidate *shot, double laun
     if (banked) {
         double len1 = dist(segs[0].a, segs[0].b), len2 = dist(segs[1].a, segs[1].b);
         double v_at_wall = roll_speed_after(launch, len1);
-        double vn = len1 > 1e-6 ? fabs(segs[0].b.y - segs[0].a.y) / len1 : 0.0;
+        double into_wall = len1 > 1e-6 ? fabs(segs[0].b.y - segs[0].a.y) / len1 : 0.0;
         short_cm = v_at_wall <= 0 ? (len1 - roll_range(launch)) + len2 + 8.0
-                                  : (len2 + 8.0) - roll_range(v_at_wall * sqrt(bank_speed_ratio2(vn)));
+                                  : (len2 + 8.0) - roll_range(v_at_wall * sqrt(bank_speed_ratio2(into_wall)));
     } else
         short_cm = total_len + 8.0 - roll_range(launch);
     if (short_cm > 0)
@@ -338,15 +347,15 @@ static void consider(PlanSearch *search, const Candidate *shot) {
     static const double standoffs[2] = {PLAN_STANDOFF_CM, PLAN_STANDOFF_MIN_CM};
 
     search->n_cand++;
-    for (int si = 0; si < (shot->strike ? 1 : 2); si++) {
+    for (int standoff_i = 0; standoff_i < (shot->strike ? 1 : 2); standoff_i++) {
         Vec2 strike = shot->strike ? *shot->strike
-                                   : (Vec2){in->ball_pos.x - dir.x * standoffs[si],
-                                            in->ball_pos.y - dir.y * standoffs[si]};
-        Vec2 wp[PLAN_MAX_WP];
+                                   : (Vec2){in->ball_pos.x - dir.x * standoffs[standoff_i],
+                                            in->ball_pos.y - dir.y * standoffs[standoff_i]};
+        Vec2 waypoints[PLAN_MAX_WP];
         double path_len;
-        int nwp = plan_path(&in->field, in->self_pos, strike, search->obs, search->nobs, WALL_MARGIN_CM, wp,
-                            PLAN_MAX_WP, &path_len);
-        if (!nwp)
+        int n_waypoints = plan_path(&in->field, in->self_pos, strike, search->obs, search->nobs,
+                                    WALL_MARGIN_CM, waypoints, PLAN_MAX_WP, &path_len);
+        if (!n_waypoints)
             continue;
         // the robot has to fit both where it starts and where it hits
         Vec2 contact = contact_point(in, shot);
@@ -356,7 +365,8 @@ static void consider(PlanSearch *search, const Candidate *shot) {
 
         double final_heading = atan2(dir.y, dir.x) + (reverse ? M_PI : 0);
         double start_heading = atan2(in->self_heading.y, in->self_heading.x);
-        double t_us = plan_time(in->self_pos, start_heading, wp, nwp, final_heading, in->v_nom, in->w_nom);
+        double t_us = plan_time(in->self_pos, start_heading, waypoints, n_waypoints, final_heading, in->v_nom,
+                                in->w_nom);
 
         PlanIn launch_in = *in;
         launch_in.ball_launch =
@@ -365,7 +375,7 @@ static void consider(PlanSearch *search, const Candidate *shot) {
         double p_int = intercept_prob(&launch_in, shot->segs, shot->n_segs, &slack);
 
         // how close we pass them on the way and when we hit
-        double clearance = path_clearance(in, wp, nwp);
+        double clearance = path_clearance(in, waypoints, n_waypoints);
         double risk = in->opp_valid ? fmax(0.0, 25.0 - clearance) / 25.0 : 0.0;
         if (in->opp_valid && kind != PLAN_BANK) {
             double contact_to_opp = dist(contact, in->opp_pos);
@@ -394,8 +404,8 @@ static void consider(PlanSearch *search, const Candidate *shot) {
             best->strike_pos = strike;
             best->push_dir = dir;
             best->approach_heading = wrap(final_heading);
-            memcpy(best->wp, wp, sizeof(Vec2) * nwp);
-            best->nwp = nwp;
+            memcpy(best->wp, waypoints, sizeof(Vec2) * n_waypoints);
+            best->nwp = n_waypoints;
             best->aim_point = shot->aim;
             best->bounce_point = shot->bounce;
             best->t_us = t_us;
@@ -416,6 +426,7 @@ static Vec2 ball_rest(const Field *field, Vec2 p, Vec2 dir, double v0, int *scor
     *scored = 0;
     double min_x = field->min.x + field->depth + BALL_RADIUS_CM,
            max_x = field->max.x - field->depth - BALL_RADIUS_CM;
+    // roll it forward with friction until it nearly stops
     for (int i = 0; i < 400; i++) {
         double speed = hypot(vel.x, vel.y);
         if (speed < 4.0)
@@ -426,6 +437,7 @@ static Vec2 ball_rest(const Field *field, Vec2 p, Vec2 dir, double v0, int *scor
         p.x += vel.x * dt;
         p.y += vel.y * dt;
 
+        // bounce off walls, stop if it goes in a goal
         int in_mouth = fabs(p.y - field->mid_y) < field->goal_half_width - 2.0;
         if (p.x < min_x && !in_mouth) {
             p.x = min_x;
@@ -455,6 +467,7 @@ static Vec2 ball_rest(const Field *field, Vec2 p, Vec2 dir, double v0, int *scor
     return p;
 }
 
+// how bad it is for the ball to end up there
 static double rest_cost(const Field *field, Vec2 rest, int scored, Vec2 their_mouth) {
     double extra = 0.02 * hypot(rest.x - their_mouth.x, rest.y - their_mouth.y);
     if (scored == 1)
@@ -527,6 +540,7 @@ static int scoop_trap(PlanSearch *search) {
     double up = in->ball_pos.y < field->mid_y ? 1.0 : -1.0, room = trap_side_room();
     double line_x = field_inner_x(field, 0) - to_their.x * room;
     double run = up > 0 ? in->ball_pos.y - (field->min.y + room) : (field->max.y - room) - in->ball_pos.y;
+    // come in at an angle and catch the ball a little before reaching it
     Vec2 entry = {to_their.x * sin(WALL_TRAP_SCOOP_ENTRY_RAD), up * cos(WALL_TRAP_SCOOP_ENTRY_RAD)};
     Vec2 catch_pt = {line_x, in->ball_pos.y - up * WALL_TRAP_SCOOP_CATCH_CM};
     Vec2 strike = {catch_pt.x - entry.x * WALL_TRAP_SCOOP_LEAD_CM,
@@ -589,6 +603,7 @@ static int end_corner_trap(PlanSearch *search) {
     int low = dist_west < dist_east;
     double room = trap_side_room();
     Vec2 away, line_off, strike;
+    // at our end come from the field side, at theirs from across
     if (low == field->own_at_low_x) {
         double y = fmin(fmax(in->ball_pos.y, field->min.y + room), field->max.y - room);
         away = (Vec2){low ? 1.0 : -1.0, 0};
@@ -649,6 +664,7 @@ static void bank_shots(PlanSearch *search, double back_x, double aim_half_width)
         if (!blocked || fabs(back_x - in->ball_pos.x) < BANK_MIN_DIST_CM)
             return;
     }
+    // try a few aim points off each side wall
     static const double bank_aim_fractions[3] = {-0.5, 0.0, 0.5};
     double bounce_y[2] = {field->min.y + BALL_RADIUS_CM, field->max.y - BALL_RADIUS_CM};
     for (int wall = 0; wall < 2; wall++) {
@@ -662,6 +678,7 @@ static void bank_shots(PlanSearch *search, double back_x, double aim_half_width)
             if (bounce_frac < 0.12 || bounce_frac > 0.88)
                 continue;
 
+            // where it must hit the wall to end up at the aim point
             Vec2 bounce = {in->ball_pos.x + (aim.x - in->ball_pos.x) * bounce_frac, bounce_y[wall]};
             if (!field_ball_in_play(field, bounce, 0.0) &&
                 !(bounce.x >= field->min.x + field->depth && bounce.x <= field->max.x - field->depth))
@@ -687,8 +704,8 @@ static void wall_pushes(PlanSearch *search) {
     double min_y = field->min.y + WALL_MARGIN_CM, max_y = field->max.y - WALL_MARGIN_CM;
     for (int k = 0; k < 8; k++) {
         Vec2 wanted_dir = {cos(k * M_PI / 4), sin(k * M_PI / 4)};
-        for (int si = 0; si < 2; si++) {
-            double standoff = si ? PLAN_STANDOFF_MIN_CM : PLAN_STANDOFF_CM;
+        for (int standoff_i = 0; standoff_i < 2; standoff_i++) {
+            double standoff = standoff_i ? PLAN_STANDOFF_MIN_CM : PLAN_STANDOFF_CM;
             Vec2 strike = {in->ball_pos.x - wanted_dir.x * standoff,
                            in->ball_pos.y - wanted_dir.y * standoff};
             strike.x = strike.x < min_x ? min_x : (strike.x > max_x ? max_x : strike.x);

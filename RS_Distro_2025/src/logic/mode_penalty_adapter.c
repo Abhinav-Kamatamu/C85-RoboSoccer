@@ -13,6 +13,7 @@ extern int sy;
 extern int botCol;
 extern int AIMode;
 
+// camera in, motors out for penalty
 void mode_penalty_step(struct RoboAI *ai, struct blob *blobs) {
     static int inited = 0;
     if (!inited) {

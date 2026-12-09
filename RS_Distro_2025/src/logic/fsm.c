@@ -9,6 +9,7 @@ const StateDef *fsm_find(const StateDef *table, int count, int id) {
     return NULL;
 }
 
+// print a state change
 void fsm_log_transition(const StateDef *table, int count, int from_id, int to_id, double now,
                         const char *reason) {
     const StateDef *f = fsm_find(table, count, from_id);
@@ -17,6 +18,7 @@ void fsm_log_transition(const StateDef *table, int count, int from_id, int to_id
             t ? t->name : "?", reason);
 }
 
+// run the current state and move to the next one
 int fsm_step(const StateDef *table, int count, World *world, int state, Motion *out) {
     static int prev_state = -1;
     static double t_entered = 0;

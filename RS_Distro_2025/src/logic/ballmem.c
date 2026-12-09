@@ -5,6 +5,7 @@
 #include "geometry.h"
 #include <math.h>
 
+// length of a velocity
 static double magnitude_of(Vec2 v) { return hypot(v.x, v.y); }
 
 // roll the ball forward with friction
@@ -54,6 +55,7 @@ Vec2 ball_roll(const Field *field, Vec2 p, Vec2 v, double t, Vec2 *v_out) {
     return p;
 }
 
+// start with no idea where the ball is
 void ballmem_init(BallMem *mem) {
     *mem = (BallMem){0};
     mem->state = BALL_FREE;

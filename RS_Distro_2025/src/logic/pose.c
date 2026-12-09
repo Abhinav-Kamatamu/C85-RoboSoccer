@@ -44,6 +44,7 @@ static void model_advance(PoseModel *s, double to) {
         s->t_prev = to;
 }
 
+// forget the motion history
 void pose_reset(PoseModel *s) { memset(s, 0, sizeof *s); }
 
 // remember what we sent and learn how fast we are really moving
@@ -91,6 +92,7 @@ void pose_predict_pose(const PoseModel *s, double now, Vec2 pos, double heading,
         *heading_out = heading;
         return;
     }
+    // step a copy of the model through the commands still on their way
     PoseModel model = *s;
     model_advance(&model, now);
     double x = pos.x, y = pos.y, v = model.v, w = model.w;

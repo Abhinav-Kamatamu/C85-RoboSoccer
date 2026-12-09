@@ -6,6 +6,7 @@
 #include "geometry.h"
 #include <math.h>
 
+// the four corners of a robot sized box
 static void box_corners(Vec2 c, double heading, double fwd, double back, double half_width, Vec2 *corners) {
     double cs = cos(heading), sn = sin(heading);
     double local[4][2] = {{fwd, half_width}, {fwd, -half_width}, {-back, -half_width}, {-back, half_width}};
@@ -15,6 +16,7 @@ static void box_corners(Vec2 c, double heading, double fwd, double back, double 
     }
 }
 
+// is a point inside the box
 static int in_box(const Vec2 *q, Vec2 p) {
     int pos = 0, neg = 0;
     for (int i = 0; i < 4; i++) {
@@ -28,12 +30,13 @@ static int in_box(const Vec2 *q, Vec2 p) {
     return !(pos && neg);
 }
 
+// do two segments cross
 static int seg_cross(Vec2 p, Vec2 q, Vec2 r, Vec2 s) {
-    double d1 = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x),
-           d2 = (q.x - p.x) * (s.y - p.y) - (q.y - p.y) * (s.x - p.x);
-    double d3 = (s.x - r.x) * (p.y - r.y) - (s.y - r.y) * (p.x - r.x),
-           d4 = (s.x - r.x) * (q.y - r.y) - (s.y - r.y) * (q.x - r.x);
-    return d1 * d2 < 0 && d3 * d4 < 0;
+    double side_r = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x),
+           side_s = (q.x - p.x) * (s.y - p.y) - (q.y - p.y) * (s.x - p.x);
+    double side_p = (s.x - r.x) * (p.y - r.y) - (s.y - r.y) * (p.x - r.x),
+           side_q = (s.x - r.x) * (q.y - r.y) - (s.y - r.y) * (q.x - r.x);
+    return side_r * side_s < 0 && side_p * side_q < 0;
 }
 
 // space between two robot shaped boxes
@@ -52,6 +55,7 @@ static double box_gap(const Vec2 *a, const Vec2 *b) {
     return gap;
 }
 
+// the box our own body covers
 static void body_box(Vec2 p, double heading, Vec2 *corners) {
     box_corners(p, heading, BOT_FRONT_TIP_CM, BOT_REAR_CM, 0.5 * BOT_FULL_WIDTH_CM, corners);
 }
@@ -59,8 +63,8 @@ static void body_box(Vec2 p, double heading, Vec2 *corners) {
 // where we end up after pivoting on one wheel
 static void pivot_pose(Vec2 p, double heading, double s, double angle, Vec2 *pos_out, double *heading_out) {
     Vec2 centre = {p.x + sin(heading) * s * 0.5 * BOT_TRACK_CM, p.y - cos(heading) * s * 0.5 * BOT_TRACK_CM};
-    double a = s * angle, rx = p.x - centre.x, ry = p.y - centre.y;
-    *pos_out = (Vec2){centre.x + rx * cos(a) - ry * sin(a), centre.y + rx * sin(a) + ry * cos(a)};
+    double a = s * angle, arm_x = p.x - centre.x, arm_y = p.y - centre.y;
+    *pos_out = (Vec2){centre.x + arm_x * cos(a) - arm_y * sin(a), centre.y + arm_x * sin(a) + arm_y * cos(a)};
     *heading_out = heading + a;
 }
 
@@ -72,6 +76,7 @@ int ball_near_funnel(Vec2 ball, Vec2 self, double heading, double fwd_extra, dou
            lat <= 0.5 * BOT_FULL_WIDTH_CM + lat_extra;
 }
 
+// is the ball still with us
 static int ball_carry_ok(Soccer *soccer, const World *world, Vec2 self, double heading, double now) {
     if (world->ball.valid) {
         if (!ball_near_funnel(world->ball.pos, self, heading, WALL_TRAP_CARRY_FWD_CM, WALL_TRAP_CARRY_LAT_CM))
@@ -82,6 +87,7 @@ static int ball_carry_ok(Soccer *soccer, const World *world, Vec2 self, double h
     return now - soccer->trap_near_t < WALL_TRAP_CARRY_GRACE_S;
 }
 
+// has it been away from us too long
 static int ball_carry_lost(Soccer *soccer, const World *world, Vec2 self, double heading, double now) {
     if (world->ball.valid &&
         ball_near_funnel(world->ball.pos, self, heading, WALL_TRAP_CARRY_AWAY_CM, WALL_TRAP_CARRY_AWAY_CM))
@@ -89,24 +95,29 @@ static int ball_carry_lost(Soccer *soccer, const World *world, Vec2 self, double
     return now - soccer->trap_away_t > (world->ball.valid ? WALL_TRAP_CARRY_LOST_S : WALL_TRAP_CARRY_BLIND_S);
 }
 
+// their goal as a target for the carry
 static Vec2 trap_goal_point(const Field *field) {
     return (Vec2){field->own_at_low_x ? field->max.x : field->min.x, field->mid_y};
 }
 
+// a point past their goal to steer at
 static Vec2 trap_aim_point(const Field *field) {
     return (Vec2){field->own_at_low_x ? field->max.x + WALL_TRAP_CARRY_AIM_CM
                                       : field->min.x - WALL_TRAP_CARRY_AIM_CM,
                   field->mid_y};
 }
 
+// how far from the ball the trap may take us
 double trap_leash(const Plan *plan, Vec2 ball) {
     return fmax(WALL_TRAP_LEASH_CM, dist(plan->strike_pos, ball) + 15.0);
 }
 
+// does this trap run along the wall
 int trap_along_wall(const Plan *plan) {
     return plan->trap_kind == TRAP_SCOOP || plan->trap_kind == TRAP_CORNER;
 }
 
+// lined up well enough to commit to the trap
 int trap_commit_ok(const Plan *plan, Vec2 self, double heading, Vec2 ball) {
     if (fabs(wrap(plan->approach_heading - heading)) > WALL_TRAP_COMMIT_RAD)
         return 0;
@@ -116,6 +127,7 @@ int trap_commit_ok(const Plan *plan, Vec2 self, double heading, Vec2 ball) {
     return fabs((self.x - p.x) * dir.y - (self.y - p.y) * dir.x) < WALL_TRAP_COMMIT_LAT_CM;
 }
 
+// begin the trap itself
 void trap_start_strike(Soccer *soccer, double now, Vec2 ball) {
     soccer->phase = PHASE_STRIKE;
     soccer->phase_t = now;
@@ -126,6 +138,7 @@ void trap_start_strike(Soccer *soccer, double now, Vec2 ball) {
     soccer->trap_fix = 0;
 }
 
+// begin lining up again
 void trap_start_fix(Soccer *soccer, double now, Vec2 self, double heading, int back) {
     soccer->phase = PHASE_ALIGN;
     soccer->phase_t = now;
@@ -139,6 +152,7 @@ void trap_start_fix(Soccer *soccer, double now, Vec2 self, double heading, int b
         soccer->trap_tries++;
 }
 
+// begin taking the ball away
 void trap_start_carry(Soccer *soccer, const Field *field, double now, Vec2 self) {
     soccer->trap_stage = TRAP_STAGE_CARRY;
     soccer->trap_t = now;
@@ -222,6 +236,7 @@ Motion trap_fix_step(Soccer *soccer, const Field *field, const World *world, Vec
     return (Motion){-WALL_TRAP_BACK_V_CMPS, soccer->trap_fix_sign * 0.6 * CTRL_W_MAX};
 }
 
+// angle left to turn going one way round
 static double turn_left(double target, double heading, double s) {
     double r = fmod(s * (target - heading), 2.0 * M_PI);
     return r < 0 ? r + 2.0 * M_PI : r;
@@ -376,6 +391,7 @@ static double trap_heading(const Field *field, const World *world, Vec2 self, do
     return along_wall[k];
 }
 
+// end the trap
 static void trap_follow_through(SoccerFrame *frame) {
     frame->soccer->phase = PHASE_FOLLOW;
     frame->soccer->phase_t = frame->now;
@@ -456,6 +472,7 @@ static int trap_press(SoccerFrame *frame) {
     double now = frame->now;
     Vec2 self = frame->self, ball = frame->ball;
     Vec2 away = {-plan->push_dir.x, -plan->push_dir.y};
+    // how far we still are from the wall we are pushing into
     double wall_dist = away.y > 0.5 ? self.y - field->min.y
                                     : (away.y < -0.5 ? field->max.y - self.y
                                                      : (away.x > 0 ? self.x - (field->min.x + field->depth)
@@ -481,6 +498,7 @@ static int trap_press(SoccerFrame *frame) {
     Vec2 dir = plan->push_dir;
     Vec2 line_point = {ball.x + plan->line_off.x, ball.y + plan->line_off.y};
     double along = (self.x - line_point.x) * dir.x + (self.y - line_point.y) * dir.y;
+    // still moving, keep driving down the line through the ball
     Vec2 look_ahead = {line_point.x + dir.x * (along + 30.0), line_point.y + dir.y * (along + 30.0)};
     frame->motion = steer_curve(self, frame->heading, look_ahead, WALL_TRAP_V_CMPS, CTRL_CURVE_PIVOT_RAD);
     frame->info.target = look_ahead;

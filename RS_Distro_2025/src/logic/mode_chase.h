@@ -9,11 +9,10 @@
 // same last two digits as the soccer state that does the same thing
 enum ChaseState {
     C_READY = 201,          // wait until we see ourselves and the ball
-    C_STAGE = 210,          // drive behind the ball
-    C_ALIGN = 220,          // turn to face the kick
-    C_STRIKE = 230,         // hit it, swinger included
+    C_CHASE = 210,          // drive to wherever the ball is
+    C_KICK = 230,           // kick it
     C_FOLLOW_THROUGH = 240, // let it roll and see where it goes
-    C_REPOSITION = 250,     // back off and try the approach again
+    C_REPOSITION = 250,     // back off and try again
     C_LEAVE_GOAL = 260,     // get out of a goal area
     C_SEARCH = 291,         // go where we last saw it
     C_LOST = 295,           // cannot see ourselves
