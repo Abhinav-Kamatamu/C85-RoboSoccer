@@ -115,6 +115,33 @@ static int try_line(Kick *kick, double angle, double standoff, double margin) {
     return 1;
 }
 
+// how far the ball leaves off our line for a run up this many degrees from straight at the goal
+static double deflection_deg(double angle_deg) {
+    return PENALTY_DEFLECT_DEG * fmin(1.0, fabs(angle_deg) / PENALTY_DEFLECT_FULL_DEG);
+}
+
+// run up at a different angle so that the deflected ball goes at the goal, only for shots that are clearly angled
+static double allow_for_deflection(const Kick *kick, double goal_angle) {
+    double axis = their_goal(&kick->field).x > kick->ball.x ? 0.0 : M_PI;
+    double want = wrap(goal_angle - axis) * 180.0 / M_PI;
+    double weight = clamp((fabs(want) - 8.0) / 6.0, 0.0, 1.0);
+    if (PENALTY_DEFLECT_DEG <= 0 || weight <= 0)
+        return goal_angle;
+    double run_up = want + 15.0;
+    if (want < 0) {
+        // find the angle that ends up at want, it lies between want and straight
+        double low = want, high = 0.0;
+        for (int i = 0; i < 40; i++) {
+            run_up = 0.5 * (low + high);
+            if (run_up - deflection_deg(run_up) < want)
+                low = run_up;
+            else
+                high = run_up;
+        }
+    }
+    return wrap(axis + (want + weight * (run_up - want)) * M_PI / 180.0);
+}
+
 // goal first with the longest run up, then closer to the wall, otherwise turn the line until it fits
 static void pick_line(Kick *kick) {
     static const double aim_frac[5] = {0.0, -0.2, 0.2, -0.4, 0.4};
@@ -127,7 +154,7 @@ static void pick_line(Kick *kick) {
         for (int s = 0; s < 5; s++)
             for (int a = 0; a < 5; a++) {
                 double y = mouth.y + aim_frac[a] * 0.5 * GOAL_SCORE_WIDTH_CM;
-                if (try_line(kick, atan2(y - kick->ball.y, mouth.x - kick->ball.x), standoff[s], margin[m]))
+                if (try_line(kick, allow_for_deflection(kick, atan2(y - kick->ball.y, mouth.x - kick->ball.x)), standoff[s], margin[m]))
                     return;
             }
     double straight = atan2(goal.y - kick->ball.y, goal.x - kick->ball.x);

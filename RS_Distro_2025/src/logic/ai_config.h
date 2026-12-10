@@ -304,6 +304,9 @@ static inline double field_h_cm(void) {
 #define PENALTY_LAT_CM 5.5         // allowed distance beside the shot line
 #define PENALTY_RUNUP_CM 46.0      // start this far behind the ball when there is room
 #define PENALTY_HIT_OFFSET_DEG 0.0 // measured on four shots, the ball leaves straight off our nose
+// a ball hit from an angled run up leaves about this many degrees off our line, seen on 7 shots, 0 turns it off
+#define PENALTY_DEFLECT_DEG 20.0
+#define PENALTY_DEFLECT_FULL_DEG 15.0 // the run up angle where it is that big
 #define PENALTY_PULL_W -0.05       // our right wheel runs about 6 percent slow, measured on the motors
 #define PENALTY_STRIKE_V 42.0      // run up speed, slower left the ball short of the goal
 #define PENALTY_KICK_LEAD_CM 3.0   // swing this early to cover the delay
